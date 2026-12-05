@@ -1,8 +1,8 @@
 {
-  "version": "7.8",
-  "file": "DeepFlux-7.8-Linux-x86_64.AppImage",
-  "size": 614005240,
-  "sha256": "f04b6c66237baccb257edec8785959a31c3015e1556acc5baa643d64cbe19f1e",
-  "released": "2026-11-11",
-  "notes": "DeepFlux 7.8 - the mini player comes to Linux: the app opens as a compact, fast player (banner idle state, drag-drop a file to play), with the full app one ⤢ click away behind a progress bar and the ◱ Mini button to shrink back anytime. Arrow keys seek ±10 s. Updated in the same release: Jackett search pin refreshed."
+  "version": "9.8",
+  "file": "DeepFlux-9.8-Linux-x86_64.AppImage",
+  "size": 689371640,
+  "sha256": "b65e10bfb2e32d750123153b044ef72c26c9bdd89034fd158d84c534f61088d7",
+  "released": "2026-12-05",
+  "notes": "DeepFlux 9.8 for Linux catches up with Windows since 7.8: the built-in agent now runs on an uncensored DeepSeek model, with a reasoning-effort setting; agent video tools find and download videos from web pages; every chat is saved under Tasks; background music in the Agent tab; a one-time logo intro in the mini player; a System Health tab; better IPTV (VOD detection, a per-source content override, posters); and the YouTube downloader can update itself in-app."
 }

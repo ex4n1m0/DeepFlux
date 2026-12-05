@@ -543,6 +543,55 @@
   old file → `vercel --prod --yes --scope timedivision`, and now ALSO
   write `latest-linux.json` (version/file/size/sha256 of the deployed
   AppImage) for the auto-updater.
+- LINUX RELEASE 9.8 (2026-12-05, owner: "update the linux version to
+  match the windows version"; the first Linux release since 7.8, so 9
+  versions of app changes shipped at once): AppImage live (689371640
+  bytes, sha256 b65e10bf…), latest-linux.json + EN/zh Linux links/size/
+  sha updated, 7.8 AppImage removed (its backup, proven against the
+  committed feed, is in %LOCALAPPDATA%\Temp\df_release_backup\). 28 live
+  checks passed (feed through parse_feed, both pages, the file served with
+  the feed's size, range probe 206, the whole file downloaded back and
+  hashed, every other feed untouched). How it was run with NO `gh` on this
+  machine — every GitHub call was the REST API with the login from
+  `git credential fill`, never printed:
+  * PRE-FLIGHT: desktop code unchanged since the Windows release commit
+    (`git diff --stat <windows release commit>..HEAD -- . ':!android'`),
+    the collect_* lists of app.spec and app_linux.spec equal, requirements
+    floors only.
+  * BUILD: `POST …/actions/workflows/linux-build.yml/dispatches` with
+    `{"ref":<main branch>,"inputs":{"upload_release":"true"}}`; ~9 min; the
+    run log (`GET …/runs/<id>/logs`) is a ZIP of per-step logs.
+  * DOWNLOAD: the draft `linux-staging` release is the fast lane (8.5 MiB/s
+    here; the Actions artifact crawls): `GET …/releases` (drafts need the
+    login), take the asset whose updated_at is AFTER the dispatch, download
+    `releases/assets/<id>` with Accept: application/octet-stream and follow
+    the signed redirect WITHOUT the login; the API's `digest` is the sha256
+    cross-check. Delete the draft afterwards (transport only).
+  * KEYS: `EMBED_SHARED_VENICE_API_KEY` was CREATED 2026-12-05 on the
+    owner's word (the "does not exist" remarks in the Android STATE entries
+    are history): CI builds embed DeepSeek + Venice. Without it a FRESH
+    Linux install came up keyless (default provider venice, empty key) —
+    which is why the first run of the day was cancelled and rebuilt. The
+    other eight shared keys stay Windows-only (owner 2026-10-11, confirmed
+    again 2026-12-05).
+  * WHAT CI CANNOT CHECK: its boot smoke runs from SOURCE and the packaged
+    smoke is only `--help`, so nothing exercises the frozen bundle, and
+    there is no Linux machine here. Checked from Windows instead (scratch
+    tools in _gate98/linux/): appimage_sqfs.js (+ _ls, _extract) reads the
+    squashfs — layouts taken from the kernel header (copy in ref/), the
+    reader proven by extracting files the repo also has, byte-identical;
+    pyz_ls.py / pyz_scan.py read the launcher's module table. Measured:
+    Linux 9.8 and Windows 9.8 freeze the SAME 106 app modules; 8 app modules
+    added since Linux 7.8, none removed. NOT done anywhere: starting the
+    frozen GUI on Linux.
+  * FACTS: the page's Linux size line is bytes / 1,000,000 (614005240 ->
+    "614.0 MB"), unlike Android's 1,048,576; requirements are floors, so CI
+    resolves newer wheels than the Windows venv (9.8: PySide6 6.12.1 vs
+    6.12.0, libtorrent 2.1.3 vs 2.1.1); a bare `android` namespace entry
+    sits in CI-built PYZs (setuptools' vendored platformdirs has a
+    TYPE_CHECKING `from android import mActivity`; the repo root is on the
+    search path and android/ exists) — inert, nothing imports it; add
+    "android" to both specs' excludes when they are next touched.
 
 ## Auto-update (Windows, since 4.9)
 - The Windows build updates ITSELF: `infra/updater.py` (Qt-free) checks
@@ -3867,6 +3916,7 @@ emulator, against this exact build (sha compared on the device):
    there and pass; the 22 need an agent key and skip because the
    repository secret `EMBED_SHARED_VENICE_API_KEY` DOES NOT EXIST (the
    workflow has named it since 2026-11-17; the owner has to create it).
+   [It was created 2026-12-05 — "LINUX RELEASE 9.8" under Linux build.]
    What the first runs said is in TOOLING LESSONS (t)–(z) below.
 
 STATE (2026-11-25): Android 1.4.14 / versionCode 30 went on the site as
@@ -4812,7 +4862,8 @@ with 19 each failing their own test, unit suite 438 / 0 / 5 Windows-host skips
 on a re-run (the first run hit the documented FinishedExportTest Windows
 flake: five 30 s timeouts on one wait, all at once), and on GitHub's Linux
 runner 438 / 0 / 22 skipped (the 22 agent-key tests — the repository secret
-`EMBED_SHARED_VENICE_API_KEY` still does not exist). Deployed 2026-11-27 as
+`EMBED_SHARED_VENICE_API_KEY` still does not exist; created 2026-12-05 —
+"LINUX RELEASE 9.8" under Linux build). Deployed 2026-11-27 as
 the unlinked test build; 13 live checks (build downloaded back, hash and
 size equal; pages and feed byte-identical to before).
 
