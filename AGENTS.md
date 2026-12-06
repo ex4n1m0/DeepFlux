@@ -291,7 +291,11 @@
   the tabs (was one per panel), no news badge, no version pill in the nav,
   no closing CTA band (the sticky nav carries Download), and the "From the
   same maker" sibling links moved from the top strip into the FOOTER next
-  to the Buy Me a Coffee icon. The macOS/Linux paragraphs below describe
+  to the Buy Me a Coffee icon. 2026-12-06 owner decision: the "DeepFlux
+  Remote" app (still in testing) stays OFF the site — its section, nav item
+  and footer links (an uncommitted 2026-11-28 draft, live for a week) were
+  removed from both pages; do NOT re-add it without a new owner decision.
+  The macOS/Linux paragraphs below describe
   the RETIRED ritual, kept for history in case it is ever revived.
   Publish = copy the new `DeepFlux<X>.Setup.exe` into `website/deepflux/`,
   update index.html AND zh/index.html (download hrefs, the hero meta line's

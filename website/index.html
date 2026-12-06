@@ -4,17 +4,22 @@
 <meta charset="UTF-8">
 <!-- Chinese-browser fast path: send zh* locales to the Chinese page before
      the meta refresh fires; everyone else lands on the English page. The
-     language switcher in the nav reverses this choice in one click. -->
+     language switcher in the nav reverses this choice in one click.
+     The fragment travels along (e.g. #remote, where remote.deepflux.space and
+     modelswarm.deepflux.space send their visitors since 2026-11-28): the meta
+     refresh would drop it. -->
 <script>
   (function () {
     var langs = (navigator.languages && navigator.languages.length)
       ? navigator.languages : [navigator.language || ''];
+    var hash = location.hash;
     for (var i = 0; i < langs.length; i++) {
       if (langs[i] && langs[i].toLowerCase().indexOf('zh') === 0) {
-        location.replace('/deepflux/zh/');
+        location.replace('/deepflux/zh/' + hash);
         return;
       }
     }
+    if (hash) { location.replace('/deepflux/' + hash); }
   })();
 </script>
 <meta http-equiv="refresh" content="0; url=/deepflux/">
