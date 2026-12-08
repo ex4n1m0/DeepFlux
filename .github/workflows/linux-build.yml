@@ -109,7 +109,12 @@ jobs:
           tar -xJf /tmp/ffmpeg.tar.xz -C /tmp
           cp /tmp/ffmpeg-*/bin/ffmpeg dist/DeepFlux/_internal/ffmpeg/ffmpeg
           cp /tmp/ffmpeg-*/bin/ffprobe dist/DeepFlux/_internal/ffmpeg/ffprobe
+          # Strip debug symbols — BtbN builds carry them and they can be half
+          # the binary size. Vercel hard-500s files over ~750 MiB; the
+          # unstripped build pushed the AppImage to 779 MiB (500 on deploy).
+          strip --strip-all dist/DeepFlux/_internal/ffmpeg/ffmpeg dist/DeepFlux/_internal/ffmpeg/ffprobe
           chmod +x dist/DeepFlux/_internal/ffmpeg/ffmpeg dist/DeepFlux/_internal/ffmpeg/ffprobe
+          ls -lh dist/DeepFlux/_internal/ffmpeg/
           dist/DeepFlux/_internal/ffmpeg/ffmpeg -version | head -1
           rm -rf /tmp/ffmpeg.tar.xz /tmp/ffmpeg-*
 
