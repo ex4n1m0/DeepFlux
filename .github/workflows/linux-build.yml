@@ -94,6 +94,25 @@ jobs:
       - name: Build onedir (PyInstaller)
         run: python -m PyInstaller packaging/app_linux.spec --clean --noconfirm
 
+      - name: Bundle static FFmpeg (SteamOS / immutable-distro support)
+        run: |
+          # SteamOS (and other immutable distros) have no package manager —
+          # ffmpeg must ship INSIDE the AppImage. dlmgr/ffmpeg.py::find_ffmpeg
+          # already checks _internal/ffmpeg/ — zero app-code change needed.
+          # Pinned BtbN GPL static build (same license class as the Windows
+          # bundle). The binary is glibc-2.17-static: runs on any SteamOS.
+          FFMPEG_URL="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz"
+          FFMPEG_SHA="7b94b223fa7405e02899d423fbf59c31bcc45002b0622b3ac1df5926c5f2faee"
+          curl -fL -o /tmp/ffmpeg.tar.xz "$FFMPEG_URL"
+          echo "${FFMPEG_SHA}  /tmp/ffmpeg.tar.xz" | sha256sum -c -
+          mkdir -p dist/DeepFlux/_internal/ffmpeg
+          tar -xJf /tmp/ffmpeg.tar.xz -C /tmp
+          cp /tmp/ffmpeg-*/bin/ffmpeg dist/DeepFlux/_internal/ffmpeg/ffmpeg
+          cp /tmp/ffmpeg-*/bin/ffprobe dist/DeepFlux/_internal/ffmpeg/ffprobe
+          chmod +x dist/DeepFlux/_internal/ffmpeg/ffmpeg dist/DeepFlux/_internal/ffmpeg/ffprobe
+          dist/DeepFlux/_internal/ffmpeg/ffmpeg -version | head -1
+          rm -rf /tmp/ffmpeg.tar.xz /tmp/ffmpeg-*
+
       - name: Bundle libmpv runtime closure (_internal/mpvlibs)
         run: |
           # libmpv is dlopen'ed via ctypes, so PyInstaller/linuxdeploy never
