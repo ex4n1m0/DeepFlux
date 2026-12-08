@@ -55,7 +55,7 @@ jobs:
             libxcomposite1 libxdamage1 libxrandr2 libxtst6 libx11-6 \
             libdrm2 libgbm1 libegl1 libgl1 \
             libfontconfig1 libfreetype6 libdbus-1-3 libglib2.0-0 \
-            libmpv2 patchelf upx-ucl
+            libmpv2 patchelf
 
       - name: Install dependencies
         run: |
@@ -99,23 +99,27 @@ jobs:
           # SteamOS (and other immutable distros) have no package manager —
           # ffmpeg must ship INSIDE the AppImage. dlmgr/ffmpeg.py::find_ffmpeg
           # already checks _internal/ffmpeg/ — zero app-code change needed.
-          # Pinned BtbN GPL static build (same license class as the Windows
-          # bundle). The binary is glibc-2.17-static: runs on any SteamOS.
-          FFMPEG_URL="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz"
-          FFMPEG_SHA="7b94b223fa7405e02899d423fbf59c31bcc45002b0622b3ac1df5926c5f2faee"
+          #
+          # SIZE CONSTRAINT: Vercel hard-500s files over ~750 MiB. The old
+          # AppImage is 657 MiB; the budget for ffmpeg is ~90 MiB. The full
+          # GPL build (ffmpeg+ffprobe) adds 122 MiB → 500. Fixes applied:
+          #   1. LGPL build (no x264/x265 encoders — DeepFlux only remuxes,
+          #      never encodes; decoders/muxers are all LGPL).
+          #   2. ffmpeg ONLY, no ffprobe (find_ffprobe degrades gracefully;
+          #      the critical paths — HLS remux, yt-dlp merge, concat — use
+          #      ffmpeg directly).
+          #   3. strip (harmless if already stripped).
+          # UPX was tried but --best on 100 MB statics takes 20+ min (stuck
+          # CI run 47977596321) — not viable.
+          FFMPEG_URL="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-lgpl-8.1.tar.xz"
+          FFMPEG_SHA="e4d83396e607b7eee7d7ac0cc0595c77d712d7ffaced02c65cae567a2d14dd5a"
           curl -fL -o /tmp/ffmpeg.tar.xz "$FFMPEG_URL"
           echo "${FFMPEG_SHA}  /tmp/ffmpeg.tar.xz" | sha256sum -c -
           mkdir -p dist/DeepFlux/_internal/ffmpeg
           tar -xJf /tmp/ffmpeg.tar.xz -C /tmp
           cp /tmp/ffmpeg-*/bin/ffmpeg dist/DeepFlux/_internal/ffmpeg/ffmpeg
-          cp /tmp/ffmpeg-*/bin/ffprobe dist/DeepFlux/_internal/ffmpeg/ffprobe
-          # Vercel hard-500s files over ~750 MiB. The static binaries add
-          # ~128 MiB to the squashfs; UPX compresses them 50-70% at rest
-          # (decompresses in memory at launch, ~100ms overhead, no functional
-          # difference). strip first (BtbN may already be stripped, harmless).
-          strip --strip-all dist/DeepFlux/_internal/ffmpeg/ffmpeg dist/DeepFlux/_internal/ffmpeg/ffprobe || true
-          upx --best dist/DeepFlux/_internal/ffmpeg/ffmpeg dist/DeepFlux/_internal/ffmpeg/ffprobe
-          chmod +x dist/DeepFlux/_internal/ffmpeg/ffmpeg dist/DeepFlux/_internal/ffmpeg/ffprobe
+          strip --strip-all dist/DeepFlux/_internal/ffmpeg/ffmpeg || true
+          chmod +x dist/DeepFlux/_internal/ffmpeg/ffmpeg
           ls -lh dist/DeepFlux/_internal/ffmpeg/
           dist/DeepFlux/_internal/ffmpeg/ffmpeg -version | head -1
           rm -rf /tmp/ffmpeg.tar.xz /tmp/ffmpeg-*
