@@ -33,7 +33,13 @@ ProgressFn = Callable[[int, Optional[int]], None]
 
 
 # Matches key="value" pairs inside an #EXTINF (and #EXTGRP) line.
-_ATTR_RE = re.compile(r'([a-zA-Z0-9_-]+)="([^"]*)"')
+# The look-behind keeps it LINEAR: a match must start where the key run starts,
+# so the engine never retries inside the run. Without it a line made of key
+# characters with no closing =" cost time quadratic in its length — measured
+# 2026-12-12: 20,000 characters 1.9 s, 40,000 15 s — and a match holds the GIL,
+# so one hostile or broken playlist line froze the WHOLE app. It finds exactly
+# what the plain pattern finds (pinned by a randomized test).
+_ATTR_RE = re.compile(r'(?<![a-zA-Z0-9_-])([a-zA-Z0-9_-]+)="([^"]*)"')
 # The trailing display name is the text after the last comma on an #EXTINF line.
 _EXTINF_NAME_RE = re.compile(r"^#EXTINF:[^,]*,(.*)$", re.DOTALL)
 

@@ -1333,17 +1333,210 @@
     ref-counted; GetCurrentProcess's pseudo-handle is REJECTED by
     SetPriorityClass in some hosts — use OpenProcess on os.getpid()) and
     pools are trimmed (metadata 16→8, artwork 12→8, prefetch 250→120).
-    (4) `_playlist_signature` (sha1 over entry ids + url_tvg, on the
-    playlist object) skips BOTH the redundant multi-MB cache re-serialize
-    AND the grid/sidebar rebuild for unchanged fresh publishes — the
-    cache-copy + fresh-copy double publish used to freeze the UI twice
-    per refresh. CRITICAL invariant (review HIGH finding, pinned by
+    (4) `_playlist_signature` (on the playlist object) skips BOTH the
+    redundant multi-MB cache re-serialize AND the grid/sidebar rebuild
+    for unchanged fresh publishes — the cache-copy + fresh-copy double
+    publish used to freeze the UI twice per refresh. It is the CONTENT
+    identity — sha1 over EVERY item's full dataclass repr in list order,
+    then the categories and url_tvg — and must stay that complete. Its
+    first version (shipped in Windows 9.9) hashed only the entry ids,
+    which derive from name+url (M3U) or the server's own id (Xtream), so
+    a per-source Content override on a loaded source, a provider changing
+    a logo or group-title, and a series gaining an episode all looked
+    "unchanged" and were silently dropped, cache included (post-release
+    review 2026-12-12; pinned by test_playlist_signature_covers_everything_
+    a_refresh_can_change and three refresh tests, 10 mutants). Cost,
+    measured on the largest real source (78k entries): 0.35 s of worker
+    time where the id hash took 0.02 s, GUI-thread worst lateness still
+    under 5 ms. Never "optimize" it back to a subset of fields.
+    CRITICAL invariant (review HIGH finding, pinned by
     test_identical_republish_keeps_live_generation): on an identical
     republish the manager keeps the LIVE playlist objects installed
     (`_refresh_source_inner` returns the previous copy instead of the
     fresh parse) — swapping in a byte-identical new generation would
     orphan the objects the grid binds to, and any Identify pick/favorite
     toggled after the swap would silently vanish on the next view switch.
+    THE SAME INVARIANT ON EVERY OTHER PATH (reviews of the 10.0 hotfix,
+    2026-12-13 — two rounds on the fixes themselves). (a) `_load_one`
+    installs the CACHED copy ONLY when nothing is loaded (no live copy, or
+    an empty one); with a loaded copy — healthy or partial — it publishes
+    the LIVE copy instead, BEFORE the refresh starts (the cache copy would
+    put new objects under the grid; keyed on an equal signature, it put an
+    OLDER list back on show over a live PARTIAL copy — a flash-back and
+    two grid rebuilds per refresh of a source with one request that keeps
+    failing; no publish at all left a deleted source on show until a
+    network refresh had finished).
+    (b) The tab skips a rebuild only for the VERY objects it shows
+    (`pl is self._shown_playlist`; compare with `is` — these dataclasses
+    compare by value, which made the first such test vacuous) and bumps
+    `_search_seq` whenever a publish re-shows the section: a global
+    search in flight was computed on the previous objects, and its late
+    answer re-bound the grid to them. (c) The tree shows WHICH sources
+    exist, under which name, in which order: the skip compares the whole
+    `(id, name)` list (`_sidebar_sources`, recorded by
+    `_rebuild_sidebar`, which also drops the skip records of sources
+    that are gone), and a changed list means a FULL rebuild — of the
+    TREE only: the grid, showing the very same objects, is left alone
+    (`same_content and same_objects`; no freeze, no scroll jump).
+    `reload_config` rebuilds the tree at once and clears the pane when
+    the source on show was removed. Keyed per source alone (the 9.9
+    skip), a
+    disabled, deleted, reordered or re-enabled source stayed listed —
+    and playable — or stayed missing, until some OTHER source's content
+    changed. (d) A PARTIAL load (`playlist.error`: the Xtream loader
+    sets it when a request fails — pinned at the loader by
+    test_xtream_loader_marks_a_failed_series_lookup_on_the_playlist) can
+    only ADD to what is loaded: a series that came back with no episodes
+    keeps the ones the live copy holds (same id AND name, so a switched
+    server inherits nothing; never over a list that came back filled; a
+    healthy load is taken at its word); it is SAVED by ONE rule, the same
+    on the sweep and on a single-source refresh: FEWER entries than the
+    cache last held (`_saved_cache_state[source.id]`, a `(signature,
+    url_tvg, total)` triple written whenever the cache is read or saved) is
+    LOST before the cache is read at all; otherwise `_cache_ids` READS the
+    cache at the moment of the decision — the ids straight from the stored
+    payload, building nothing: rebuilding a 78k-entry copy cost seconds and
+    a transient copy the size of the playlist (both reviews of round 6);
+    a test pins that it reads exactly what `_playlist_from_cache` builds
+    — for what the app writes, for hand-written shapes (an id is read
+    whatever its type, as the loader builds it, as long as it is hashable —
+    one the cache cannot hold is skipped where it stands), and for what the
+    loader cannot build at all (then row by row); only a missing row
+    answers "nothing readable" — and the answer must keep every entry id
+    it holds, pooled across the
+    sections: the Content setting and a renamed group move entries between
+    them, and an entry that only moved is not lost — and every episode
+    `(series id, season, number)` (`_entry_ids` / `_keeps_everything`);
+    where no cache copy is readable (a locked database) what the LOADED
+    copy holds stands in. A partial
+    that holds everything the cache holds only ADDS to what the next start
+    shows, and is saved like any other — even when it lacks something an
+    EARLIER partial answer had (that never was in the cache). That the rule
+    reads the cache HERE (round 6), instead of using ids computed when the
+    sweep's cache phase parsed its copy and handed them down, is
+    deliberate: what the cache holds NOW is what must not be lost (a copy
+    another refresh saved meanwhile counts), nothing is computed for a
+    healthy load, and nothing is held through the network refresh. Three
+    earlier rules were wrong. "Never saved while anything is loaded" never
+    let the cache of a source with one request that keeps failing advance.
+    A comparison by TOTAL let a partial load that had lost one list through
+    as soon as another had grown by as much (the count is now only the
+    shortcut that needs no read, and it cannot say "lost" for an answer
+    that keeps everything: a section move does not change the total).
+    Comparing with the LOADED copy on the sweep path as well refused
+    answers that only added. An identical partial refresh keeps the live
+    copy even when that copy is partial itself (it rebuilt the grid on
+    every refresh); a healthy load replaces it. Whole-section and auth failures still replace the LIVE
+    copy — pre-existing, the status line reports them — only the cache
+    is protected. (e) A kept copy's `stale` flag is ASSIGNED from the
+    fresh result, never only set: after one failed refresh the status
+    line said "refresh failed; showing cached data" through every later
+    successful one. (f) THE LOADING STATE ENDS WITH EVERY PUBLISH. A
+    source disabled or deleted while its load was in flight:
+    `_on_load_done` runs the status/progress part for it like for any
+    other and only THEN stops before the pane part (`on_show`) — it may
+    be the LAST source that was loading, and a return at the top left
+    the tab "loading", bar turning, until the next sweep (found in
+    my own re-read, before the first build). A load that RAISES before
+    anything is installed (the cache read, a decode) used to publish a
+    bare empty playlist that was installed nowhere — the same stuck bar,
+    and the line said "genuinely empty": an empty copy with `load_error`
+    = the exception TYPE is installed and published, and the line says
+    "could not be loaded (TypeError) — see the log". The type only: an
+    exception message can hold a provider URL with its credentials. A
+    refresh that raises AFTER a copy was installed — the cache phase of
+    the same sweep has just put it there, then the save fails — keeps
+    that copy as what is served, marks it `stale` and publishes IT (round
+    6): the end-of-sweep line used to read "Loaded N entries" with no
+    word of the failure, and the bare empty one rebuilt the grid. With
+    no enabled source left the line says "No source configured…"
+    instead of asking for a URL.
+    (g) NOTHING SERVES A SOURCE THAT IS GONE: `IPTVManager.set_sources`
+    drops the loaded copy of every source that is no longer enabled
+    (search ran on the removed source's playlist and listed its entries,
+    playable; the hourly guide refresh kept fetching its guide), and
+    `_forget_if_gone` — called by `_load_one` around everything it
+    installs, and by `load_source_async` (the agent's own manager) after
+    each of its three — keeps it out while a sweep that started earlier
+    finishes that source's load. `active_source()` answers the source
+    marked active only while it is enabled, else the first enabled one:
+    the agent's own manager (no GUI bridge — the CLI REPL) lazily loads
+    "the active source", and `sources[0]` regardless of `enabled` meant a
+    switched-off first source whose copy eviction dropped at once —
+    nothing was ever loaded (review of round 6). The tab's own
+    `_show_section` guard went with it. `reload_config` clears the current
+    source, category, year
+    and search scope when the source on show is gone (they used to keep
+    filtering the next source through a removed one's category and
+    year), spends a search that is still running (`_search_seq`), and
+    hands the pane to an enabled source that is still loaded AT ONCE (a
+    sweep that is already running publishes nothing else for a while).
+    The FIRST source of a sweep claims the pane only WITH content (a
+    failed or empty one used to leave the pane empty while later sources
+    were still loading).
+    (g2) THE INFO VIEW GOES WITH ITS SOURCE, whichever source is current
+    (the view stays up when the dropdown moves on) and whether or not
+    this tab is the one on show (the agent can remove a source while the
+    user sits on another tab): Play, Download and Identify must not keep
+    serving a source that was removed or switched off. The test is
+    explicit hiddenness (`isHidden()`), not `isVisible()` — that is false
+    under a hidden tab, and the view came back on return; a view folded
+    away for fullscreen counts as on show (`_detail_was_visible`) and is
+    not brought back on exit; a view on an entry of a source that STAYS
+    stays (round 6).
+    (h) THE QUERY IN THE BOX IS RUN AGAIN WHILE ITS RESULTS ARE WHAT THE
+    PANE SHOWS OR IS ABOUT TO SHOW (`_results_shown`: set when a search
+    STARTS and when a scoped one fills the pane, cleared at the top of
+    `_show_section`). A publish that lands while a global search is still
+    running spends that search and runs the query again — it used to drop
+    it for good, and the box held a query over the unfiltered pane until
+    the text was edited. `_show_section` itself spends any search in
+    flight (`_search_seq` is bumped there): a tree, dropdown or chip click
+    used to let the late answer land on top of the folder just opened.
+    (The publish path needs no bump of its own any more — it calls
+    `_show_section` first thing.) A search that is spent BEFORE it answers
+    must not leave the line at "Searching…" for good (nothing else wrote
+    it, and the dropped answer no longer did): `_on_search` keeps what the
+    line said before (`_status_before_search`) and which search its
+    "Searching…" belongs to (`_search_status_seq`), and the drop path of
+    `_on_search_results` puts the old text back — only when the dropped
+    answer is the one whose "Searching…" is still on the line; a newer
+    search's stays (review of round 6).
+    After a removal the source that takes the pane — or the first one
+    that loads — runs the box's query again (`reload_config` no longer
+    clears the flag; nothing valid is on show, but the query is still
+    what the user was looking at). A query left in the box after the user
+    moved on to a folder is NOT run again: the folder is what is on show
+    (security review of the hotfix — the unconditional re-run pulled the
+    user out of the folder they had just clicked).
+    (i) A STILL THAT IS KNOWN DEAD is cleared before the dead-poster
+    guard: the lookup's answer used to make it "the picture" once more,
+    or put it into its own slot.
+    Tests: test_manual_refresh_keeps_the_generation_the_
+    grid_shows (also the publish-before-refresh order),
+    test_tab_follows_a_new_object_generation_even_with_equal_content,
+    test_late_search_result_cannot_rebind_the_grid_to_old_objects,
+    test_the_tree_follows_the_source_list_on_every_publish,
+    test_settings_reload_brings_the_tree_and_the_pane_in_line_at_once,
+    test_partial_xtream_load_keeps_the_episodes_it_failed_to_fetch,
+    test_partial_load_never_overwrites_the_cache_of_a_healthy_copy,
+    test_a_partial_load_is_saved_only_when_it_keeps_every_cached_entry,
+    test_a_partial_load_that_lost_a_loaded_entry_is_not_saved_on_a_bare_refresh,
+    test_the_save_rule_reads_the_stored_payload_exactly_as_the_loader_builds_it,
+    test_a_download_batch_survives_the_entries_it_cannot_read,
+    test_a_partial_copy_is_kept_across_an_equally_partial_refresh,
+    test_a_later_successful_refresh_clears_the_failed_note,
+    test_a_live_partial_copy_is_never_replaced_by_an_older_cache_copy,
+    test_a_source_removed_mid_load_still_ends_the_loading_state,
+    test_a_failed_first_source_leaves_the_pane_for_the_next_one,
+    test_a_publish_runs_the_search_in_the_box_again,
+    test_an_unchanged_publish_of_the_same_objects_leaves_the_grid_alone,
+    test_a_load_that_raises_ends_the_loading_state_and_says_so,
+    test_nothing_serves_a_source_that_is_gone,
+    test_info_view_a_dead_still_is_never_requested_again. The
+    signature is NOT stored in the cache — the cached copy's is
+    recomputed at load — so the cache round trip must keep every field it
+    covers (test_signature_survives_the_cache_round_trip).
     (5) global search runs off the GUI thread (manager.search_async +
     _signals.search_done, seq-guarded — the seq is bumped on EVERY
     _on_search path, incl. clearing the box and the folder-scope toggle,
@@ -1471,8 +1664,20 @@
   left. Durable rules — do not regress:
   * `_layout_detail_overlay` sets the view to the video stack's exact
     rect (`vs.mapTo(player)`, full size) + `raise_()`; it never covers
-    the control bar. ANY playback start hides it (`_play_item`; the ▶
-    Play button inside the view emits `play_requested`). Select again
+    the control bar. ANY playback start hides it — through ONE place,
+    `IPTVTab._hide_detail_for_playback`, called by all three entry points
+    into the main player: `_play_item` (the ▶ Play button inside the view
+    emits `play_requested`), `play_file` (Open Media File, a torrent,
+    drag-and-drop, the tray toast, the agent) and `play_web_stream` (the
+    browser extension, the agent). The 9.9 build hid it in `_play_item`
+    only, so every other start left the view covering the video (sound,
+    and a still info page on screen). The helper also clears
+    `_detail_was_visible`, or a view folded away by fullscreen/compact
+    came back over the video on exit. ▦ takes the same area:
+    `mv_btn.toggled` → `_on_multiview_shown`. A double-click inside the
+    view is ACCEPTED by `DetailPanel.mouseDoubleClickEvent` — unhandled,
+    it bubbled to the player's own handler and switched the window to
+    fullscreen. Select again
     WHILE something plays shows it OVER the picture until ✕ — playback
     and sound go on underneath (measured on a real window: 0 red pixels
     of the test video visible, time-pos advancing). The view is a child
@@ -1538,6 +1743,23 @@
     and the mutant lists were scratch tools, not in the repo). The
     native-window cover itself needs a real window (a scratch probe) —
     offscreen cannot show it.
+  * THE 10.0 HOTFIX (two post-release reviews of 9.9, then two
+    independent reviews — correctness and security — of the hotfix itself
+    and of each of its three last rounds, plus three findings of my own
+    from verifying it) added 53 tests to tests/test_iptv.py — 525
+    in the file — in blocks before the "DetailPanel: graceful miss"
+    section and at its end, and two in tests/test_multiview.py and one
+    in tests/test_mini_player.py; every fix has a mutant in the scratch
+    `_gate99/mutants_*.py` lists (170 killed on the final code — 109 in gui/iptv_tab.py, 50 in iptv/manager.py, 6 in iptv/m3u_parser.py, 3 in gui/multiview.py, and 1 each in iptv/classify.py and gui/mini_player.py; the drivers were scratch
+    tools too). Every breakage check points at the ONE test that isolates
+    its line: the last three rounds each turned up checks that survived
+    because the test named for them was also caught by a wider rule (a
+    series missing while the total shrinks is caught by the count before
+    the ids are compared; a folder holding the very items a late answer
+    brings cannot show that it was replaced) — write the isolating step,
+    and when a check survives because a wider rule subsumes the line,
+    remove the line. Three checks (P21, S1, R5) were retired with the
+    lines they guarded.
   * TEST-WRITING RULE found the same day: a test in tests/test_iptv.py
     that builds a `QPixmap` or a widget must call `_qt_app()` itself
     FIRST and must be run ALONE once (`-k <name>`). The file creates
@@ -1548,6 +1770,235 @@
     EMPTY output under capture; run with `-s` to see "QPixmap: Must
     construct a QGuiApplication before a QPixmap"). It looks like a
     native crash, never like a failing test.
+  * Picture states (post-release reviews of 9.9, 2026-12-12/13 — the
+    first version of this rule said "No artwork available" AT ONCE for an
+    item without a picture; that was wrong and is superseded): "Loading
+    artwork…" from `show_item` on, picture URL or not — the metadata
+    lookup may still bring a poster — and "No artwork available" only
+    when that lookup has ANSWERED without one (the message used to go up
+    regardless; made conditional on a miss, it sat on "Loading…" forever
+    after a hit with a synopsis but no poster).
+    `_apply_metadata` resets `_artwork_pm` when the picture URL changes
+    (a still that was the picture came back over "Loading…"). A DEAD
+    poster is no poster: `_on_artwork_gone` adds the URL to
+    `_dead_pictures` (reset by `show_item`) and the entry's own still,
+    else its logo, becomes THE picture (`_fallback_picture`, fetched
+    once, and no longer the second image; `_apply_artwork` with a file
+    that is not an image takes the same path). A lookup answer that
+    arrives AFTER that must not put the dead poster back on show — the
+    `_dead_pictures` guard in `_apply_metadata`; without it the view
+    blinked to "Loading…", requested the dead poster again and showed the
+    still twice. A still the lookup brings AFTER the poster died is shown
+    beside the picture that replaced it — or becomes the picture when
+    nothing had replaced the poster (the first guard dropped it:
+    test_info_view_a_still_the_lookup_brings_survives_a_dead_poster).
+    After an Identify pick the playlist title's logo is no
+    fallback (it is another film's). Every URL is tried once, so nothing
+    loops. Tests: test_info_view_no_artwork_only_once_the_lookup_
+    answered_without_one, test_info_view_no_artwork_when_the_poster_
+    and_its_fallback_are_dead (the exact list of fetches is pinned),
+    test_info_view_old_picture_is_dropped_when_the_poster_arrives,
+    test_info_view_dead_poster_stays_dead_when_the_lookup_answers,
+    test_info_view_identify_pick_with_a_dead_cover_shows_no_other_
+    film_logo.
+  * THE STRAY SECOND CLICK (review of the 10.0 hotfix): hiding the view
+    is not enough. A click on ▶ inside it starts playback and takes the
+    view away under the pointer — the second click of that same
+    double-click then reaches the player as a double-click, and its own
+    handler switched the window to fullscreen.
+    `PlayerWidget.shield_next_double_click` (armed by
+    `_hide_detail_for_playback` when the view WAS up) makes
+    `mouseDoubleClickEvent` return for one double-click interval
+    (test_second_click_of_a_double_click_on_the_view_does_not_go_
+    fullscreen, fake clock). Known and accepted: a start by keyboard,
+    grid, agent or ▦ while the view is up arms it too, so one double-
+    click inside that interval after such a start is swallowed.
+  * AN IDENTIFY PICK OWNS THE PICTURES: `_apply_metadata` never adds the
+    automatic still to an entry that has `override_code` (the pick's
+    code — a translation alone carries none and is NOT a pick). The
+    automatic lookup keeps running for the PLAYLIST title, so after a
+    manual match its still is another film's; it landed under the picked
+    cover, late and on every later open. NOT changed, owner decision
+    pending: the synopsis/year/rating/genres of an identified entry
+    still come from that automatic lookup.
+  * The episode list is shared with the channel guide: `show_item` puts
+    the header back to "Episodes" for a series (a channel with a guide
+    left "Upcoming — next 24 h" above the episodes). The list view
+    clears "Now Playing" on an empty guide answer like the grid does.
+  * NETWORK-FREE TESTS: `show_item` on a movie with a REAL
+    `IPTVManager` starts an automatic metadata lookup on a worker thread
+    — a LIVE request to the providers (the adult chain's first provider
+    is keyless). The tab-level tests select through `_select_quietly`
+    (patches `resolve_metadata`); panel tests use `_detail_panel()` (a
+    mock manager). The pipeline tests build `MetadataPipeline(...,
+    enable_wikipedia=False)` where TMDb is mocked to a miss (Wikipedia is
+    the keyless last resort). Verified 2026-12-12: tests/test_iptv.py is
+    green with every non-loopback connect and DNS lookup BLOCKED (an
+    in-process pytest with `socket.socket.connect`/`getaddrinfo` hooked —
+    a scratch tool). The WHOLE suite was then audited the same way
+    (2026-12-12): one full run attempts about 128 non-loopback
+    connections — favicon lookups from tests that build a MainWindow,
+    Wikipedia from Jackett/tool tests, PyPI from the mini-player tests,
+    example.com, and a few presence/leave pings to deepflux.space from
+    heartbeat threads that tests building windows start — and 8 tests in
+    test_control_api.py, test_dlmgr.py and test_tools.py FAIL with the
+    network blocked. Not changed (owner call): making the whole suite
+    offline costs those eight tests a fake transport, and the pings are
+    stopped in practice by `DEEPFLUX_TELEMETRY_URL` pointing at a dead
+    loopback port (the release gate does that). Every NEW test must stay
+    network-free: check it with the socket hook before adding it.
+- HOSTILE / BROKEN IPTV INPUT (post-release security review of 9.9,
+  2026-12-12). Two holes were real, both older than 9.9:
+  * `_ATTR_RE` (iptv/m3u_parser.py) carries a look-behind that keeps it
+    LINEAR: a match must start where the key run starts. Without it one
+    #EXTINF line made of key characters with no closing `="` cost time
+    quadratic in its length (measured: 20,000 characters 1.9 s, 40,000
+    15 s) and a regex match holds the GIL — the WHOLE app froze on one
+    hostile or broken playlist line. The look-behind finds exactly what
+    the plain pattern finds (300k random strings + 100k real-shape lines,
+    0 differences; two tests pin it).
+  * Guide times go through `_local_hhmm` ("--:--" when the platform
+    cannot represent the time): `time.localtime` raises for a programme
+    before 1970 (OSError on Windows) or past the calendar, and that raise
+    sat BEFORE the player call in `_play_item` (Play did nothing for
+    that channel) and inside the channel info view (left half-built).
+    `None` is not junk (`time.localtime(None)` is "now"); NaN, ±inf
+    and 10**30 answer `--:--` as well (test_guide_time_helper_takes_
+    any_junk_value). A test for a time the platform refuses must ASK
+    the platform (`_unrepresentable_time()` probes candidates: a
+    negative value is refused on Windows, a far larger one on 64-bit
+    POSIX) — a hard-coded value passes vacuously on the other one.
+  * PAINTED PROVIDER STRINGS ARE CUT (security review of the 10.0
+    hotfix; measured): names, group names and guide titles are painted
+    with NO click — tiles, rows, the sidebar, the guide lines, the strip
+    over the video — and one 4 MB title cost 0.55 s of GUI time per tile
+    per repaint (1 MB: 0.18 s). A guide may be 256 MB long, so a hostile
+    provider could freeze the Play tab (other tabs stayed fine).
+    `_paint_text` (length only — anything plausible comes back exactly
+    as it was) caps WHAT IS PAINTED at `_PAINT_TEXT_LIMIT` (500): tile
+    text and its second line (`_populate_step`, `set_tile_title2`), list
+    rows, the sidebar's category nodes, `_fmt_prog` (every "Now: …"
+    line), the channel view (title, group, guide rows), the entry title,
+    the now-playing strip, its hover tooltip, the error overlay's
+    "Item:" line, what Play writes into the status line ("Loading …",
+    "Playing …", "No episodes listed for …") and the auto-retry log
+    line (`_clip_text(…, 200)` — it used to carry up to five
+    multi-megabyte lines per click). It lives in the VIEW only — never on
+    the
+    entry, so ids, search, the signature and the cache are untouched (a
+    cap applied to the entry on one side of the signature only would
+    make every startup look like a change). A new place that paints a
+    provider string goes through it too
+    (test_provider_strings_are_cut_to_a_paintable_length). Still open,
+    owner call: free text such as a synopsis in the word-wrapped label
+    (4 MB cost 0.6 s once), and a length cap when playlists are LOADED —
+    also the place to bound a body capped in bytes only (64 MiB of
+    2-byte lines would parse into ~33M entries).
+  * PROVIDER TEXT IS NEVER READ AS MARKUP (found while VERIFYING the 10.0
+    hotfix — measured, not a review finding): QLabel GUESSES per text
+    (Qt::AutoText). A channel or film named like `<img src='file:///…'>`
+    made the tab display that local image, and a `font-size:400pt` span
+    asked for a 1599x608 label — the info view's title, the strip over
+    the video, the status line (no request leaves the machine for an
+    `http` image: checked against a local server). Every label of
+    gui/iptv_tab.py is `_PlainLabel` (plain text, set in the class —
+    build no bare `QLabel` there; `_SparePicture` only shows pixmaps), a
+    multiview tile's name strip and the mini player's "Opening…" overlay
+    are pinned the same way, and the sinks Qt reads as markup with NO
+    plain switch — the strip's hover tooltip, an Identify candidate's
+    tooltip, the download confirmations — go through `_plain_markup` (a
+    string that does not look like markup is passed as it is; one that
+    does is handed over as markup that shows it exactly as it is; Qt's
+    `mightBeRichText` lives in QtGui's flavour of the `Qt` namespace,
+    QtCore's does not have it). Item views and menus draw plain text by
+    themselves. The same idiom as gui/update_dialog.py and
+    gui/ytdlp_update_runner.py. NOT audited for this: other windows'
+    labels (the agent panel, dialogs elsewhere).
+    Tests: test_provider_text_is_never_read_as_markup,
+    test_tile_name_is_never_read_as_markup,
+    test_opening_overlay_is_never_read_as_markup.
+  * WHAT A CLICK BRINGS TO THE SCREEN IS CUT TOO (round 6, both follow-up
+    reviews), through `_paint_text`: both download confirmations (the
+    whole-series box names the series twice — the title line, cut, and
+    the folder path, which `_safe_folder_name` caps at 120), a series'
+    episode rows in the info view (the episode title is the provider's),
+    the "⬇ N download(s) failed: …" status line (repainted for as long as
+    it shows), the player error (the status line and the overlay's generic
+    hint), the placeholder's source text (`_initials` ran `re.findall`
+    over the full name on the GUI thread) and the recorder's line; the
+    failed download's LOG line through `_clip_text(…, 200)`. Only what is
+    DISPLAYED is cut — file names, download titles and ids keep the full
+    text. WHAT THE FAILED-DOWNLOAD LINE MAY SAY of a failure: no stream
+    URL — they carry the provider's credentials (an Xtream one is
+    `http://host/series/USER/PASS/…`), and a connection error quotes the
+    request it could not make after "url: ": WITHOUT its scheme and as it
+    sent it on the plain-HTTP lane (no curl library; "Max retries exceeded
+    with url: /l%20ive/USER/PASS/1.m3u8" — whichever request failed: the
+    manifest, a redirect target, a rendition playlist; MEASURED on the
+    library), WITH it on that lane's HTTP errors ("403 Client Error:
+    Forbidden for url: http://…"). So everything after "url: " goes whole,
+    up to the next space (`_QUOTED_URL_RE`), and it goes FIRST — the
+    recorder's scheme rule (`redact_recording_error`, dlmgr/ffmpeg.py)
+    stops at a parenthesis and cannot match a bracketed IPv6 host, so
+    alone it left the tail of such a URL; it still takes every other URL
+    that carries its scheme. The account's password used to land on the
+    status line (security reviews of round 6). Do not match the entry's
+    own path instead: the library re-quotes what it sends, another
+    request's path is not the entry's, and splitting the entry's URL RAISES
+    on an unbalanced "[" — `_failed` runs inside the worker's except
+    handler too, where a raise kills the thread over a line that says
+    "Queuing…" for good (narrow review of round 6: the first version did
+    exactly that).
+  * NOTHING ON THE PER-ENTRY PATH OF A DOWNLOAD BATCH MAY RAISE OUTSIDE
+    THE TRY, NOR INSIDE THE EXCEPT (narrow reviews of round 6; the worker
+    is fire-and-forget, so a death leaves "Queuing…" for good and never
+    queues the rest). The line's name is worked out first — an episode the
+    batch cannot name (a corrupt season number) is reported by its own
+    title, its name or its series'; a URL that is missing or not a string
+    at all (a hand-edited cache; the engine would queue "123" and fail on
+    it later) is one failed download that says so ("<name>: no url") and
+    is never offered; an exception whose text cannot be read is said by
+    its class name — and the LOG line is handed that text, not the
+    exception: when logging cannot format the exception it was given, its
+    own error report raises out of the handler (found by the test, not by
+    the review, which had read the call as self-swallowing). Each is ONE
+    failed download and the batch goes on. The log keeps the messages,
+    like every other log line of the module — a formatter-level redaction
+    of the log is an open owner call. The multiview tile's
+    name strip (elided on every resize) and the channel picker's rows
+    (listed and searched on the GUI thread on every keystroke) are cut by
+    `multiview._cut_name` (500). The recorder's tooltip — the one
+    variable-text tooltip of the module — goes through `_plain_markup`,
+    and test_provider_text_is_never_read_as_markup now also walks every
+    widget of the tab: a tooltip that Qt reads as markup must be the
+    escaped `<qt>` kind.
+  * THE SORT INTO LIVE / MOVIES / SERIES KEEPS WHAT THE LOADER
+    DELIVERED (found while verifying the 10.0 hotfix; in the code since
+    the first snapshot): `classify.classify` ended by rebuilding the
+    series list from the LIVE entries — right for M3U and local folders,
+    where every entry arrives as a Channel. The Xtream loader delivers
+    its three sections apart, so with ONE live channel on the source the
+    pass replaced the delivered series with an empty list: no series
+    were shown, and that was cached (measured with the real loader). Now
+    `playlist.series + grouped` (the movies it delivered were always
+    kept); the Content override decides about the LIVE entries only.
+    So 10.0 loads the series of a mixed Xtream source for the first
+    time — expect many `get_series_info` requests on its first load.
+    Tests: test_classify_keeps_the_series_a_loader_delivered_beside_
+    live_channels (and every manager test that carries channels AND
+    series).
+  * Checked, left as they are: the title-cleaning regex
+    `\([^)]*\)|\[[^\]]*\]` (iptv/metadata.py) is quadratic only in
+    pathological titles (16,000 characters → 0.17 s on a worker; an exact
+    linear form is not a one-character change); remote strings were not clipped at the view sinks — fixed for
+    everything painted without a click (next bullet); still open: a
+    synopsis, and a cap at load; `epg_now_next_for`/`epg_guide_for`
+    are not guarded against a `sqlite3.Error` on the Play and Select
+    paths; the one-time background guide-index
+    build holds the database write lock for ~0.3 s per 278k rows right
+    after an update; tiles are not re-queried when that index lands (by
+    design, first launch only). NOT a defect: the channel guide is
+    capped at 30 rows per channel in SQL (`epg_programmes … LIMIT`).
 - 2026-11-09 full-codebase review (8 reviewers over the churn since
   3c9d492: 134 commits, 181 files, +31k/−7k lines). Findings + fix status
   live in REVIEW-2026-11-09.md (tracked). All 4 HIGH + 11 MED + Tier 3

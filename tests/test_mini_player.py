@@ -350,6 +350,22 @@ def test_open_media_plays_and_updates_transport(mini, tmp_path):
     assert win._time_lbl.text().startswith("0:12")
 
 
+def test_opening_overlay_is_never_read_as_markup(mini):
+    """(Found while verifying the 10.0 hotfix — measured.) QLabel guesses per
+    text whether it is markup: "Opening <name>…" with a media name like
+    `<img src='file:///…'>` or `<span style='font-size:400pt'>` was rendered
+    as markup (a bare label showed that local image, and asked for 1599x608
+    for the span). A provider chooses the name of a stream."""
+    from PySide6.QtGui import Qt
+    win, stub, _ = mini
+    name = "<span style='font-size:400pt'>big</span>.mp4"
+    win.surface.show_opening(name)
+    overlay = win.surface._overlay
+    assert overlay.textFormat() == Qt.PlainText
+    assert name in overlay.text()                    # shown as it is
+    assert overlay.sizeHint().height() < 60          # a guessing label wants 608
+
+
 def test_opening_overlay_covers_the_cold_start_wait(mini, tmp_path):
     """2026-11-17 study F4: the first open pays backend init + demux behind
     a black window — the 'Opening…' overlay must be up BEFORE play and come

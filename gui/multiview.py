@@ -47,6 +47,19 @@ from gui.fonts import scale_qss
 
 logger = logging.getLogger(__name__)
 
+# A stream's name comes from its provider. What is PAINTED — a tile's name
+# strip, a picker row — is cut to this many characters: the strip elides
+# its name on every resize, and a 4 MB one cost about half a second per
+# elide (measured 2026-12-13, the Play tab's `_paint_text` rule).
+_NAME_LIMIT = 500
+
+
+def _cut_name(text: Any) -> str:
+    """A provider name cut to `_NAME_LIMIT` characters (length only)."""
+    text = str(text or "")
+    return text if len(text) <= _NAME_LIMIT else text[:_NAME_LIMIT]
+
+
 # Per-tile playback tuning: keep a full grid of concurrent decodes light.
 TILE_CACHE_SECS = 2
 TILE_CACHE_BYTES = 8 * 1024 * 1024
@@ -172,6 +185,10 @@ class GridTile(QWidget):
         row.setSpacing(4)
         self.name_lbl = QLabel(tr('—'))
         self.name_lbl.setStyleSheet(scale_qss("color: #ffffff; font-size: 17px;"))
+        # A stream's name comes from its provider, and a QLabel guesses per
+        # text whether it is markup (a 400pt span asked for a 1599x608 label
+        # — measured 2026-12-13). It is a name: plain text.
+        self.name_lbl.setTextFormat(Qt.PlainText)
         # A QLabel's minimumSizeHint is its full text width, so a long scene
         # filename here would inflate the tile's (and thus the whole 4-column
         # grid's) minimum size — the grid blew up past the viewport the first
@@ -218,7 +235,7 @@ class GridTile(QWidget):
 
     # -- geometry ------------------------------------------------------------
     def _set_tile_name(self, text: str) -> None:
-        self._full_name = text or "—"
+        self._full_name = _cut_name(text) or "—"
         self._elide_name()
 
     def _elide_name(self) -> None:
@@ -427,8 +444,8 @@ class ChannelPickDialog(QDialog):
         for section in (SECTION_LIVE, SECTION_MOVIES):
             for item in found.get(section, [])[:60]:
                 self._items.append(item)
-                self.results.addItem(
-                    getattr(item, "display_name", None) or item.name)
+                self.results.addItem(_cut_name(
+                    getattr(item, "display_name", None) or item.name))
 
     def selected(self) -> Optional[Any]:
         idx = self.results.currentRow()

@@ -1272,7 +1272,9 @@ def test_pipeline_year_goes_in_the_param_not_the_query(tmp_path):
     year and pass the year separately."""
     from iptv.metadata import MetadataPipeline
     cache = IPTVCache(str(tmp_path))
-    pipe = MetadataPipeline(cache, tmdb_api_key="tmdb")
+    # Wikipedia off: it is the keyless last resort, and with TMDb mocked to a
+    # miss the worker would otherwise query it for real (network in tests).
+    pipe = MetadataPipeline(cache, tmdb_api_key="tmdb", enable_wikipedia=False)
     pipe.tmdb = mock.Mock(**{"fetch.return_value": {
         "title": "Dunki", "year": "2023", "rating": 0, "synopsis": "",
         "genres": [], "poster": "http://cdn/m.jpg", "backdrop": "",
@@ -1287,7 +1289,8 @@ def test_pipeline_year_goes_in_the_param_not_the_query(tmp_path):
     pipe.shutdown()
 
     # No year in the name -> query stays the full cleaned title, year ''.
-    pipe2 = MetadataPipeline(IPTVCache(str(tmp_path / "b")), tmdb_api_key="tmdb")
+    pipe2 = MetadataPipeline(IPTVCache(str(tmp_path / "b")), tmdb_api_key="tmdb",
+                             enable_wikipedia=False)
     pipe2.tmdb = mock.Mock(**{"fetch.return_value": None})
     done2 = threading.Event()
     pipe2.resolve_async(SECTION_MOVIES, "Some.Title.1080p.WEBRip", "",
@@ -1552,7 +1555,9 @@ def test_pipeline_per_provider_negative_cache_all_missed_short_circuits(tmp_path
     returns empty immediately without calling any provider."""
     from iptv.metadata import MetadataPipeline
     cache = IPTVCache(str(tmp_path))
-    pipe = MetadataPipeline(cache, tmdb_api_key="tmdb")
+    # Wikipedia off (see the note in the year test): a TMDb miss would send
+    # the worker to it for real.
+    pipe = MetadataPipeline(cache, tmdb_api_key="tmdb", enable_wikipedia=False)
     pipe.tmdb = mock.Mock(**{"fetch.return_value": None})
     done1 = threading.Event()
     pipe.resolve_async(SECTION_MOVIES, "Unknown Movie", "2023",
@@ -1562,7 +1567,7 @@ def test_pipeline_per_provider_negative_cache_all_missed_short_circuits(tmp_path
 
     # Second visit: TMDb has a recent miss, no other providers for movies.
     # resolve_async should short-circuit without calling TMDb again.
-    pipe2 = MetadataPipeline(cache, tmdb_api_key="tmdb")
+    pipe2 = MetadataPipeline(cache, tmdb_api_key="tmdb", enable_wikipedia=False)
     pipe2.tmdb = mock.Mock()
     done2 = threading.Event()
     pipe2.resolve_async(SECTION_MOVIES, "Unknown Movie", "2023",
@@ -6520,7 +6525,7 @@ def test_refresh_skips_unchanged_cache_save_and_applies_overrides(tmp_path):
         pl1 = mgr._refresh_source_inner(mgr.sources[0], None, None, False)
         assert pl1.total == 1
         assert pl1.signature == _playlist_signature(pl1)
-        assert mgr._saved_cache_state.get("s1") == (pl1.signature, pl1.url_tvg)
+        assert mgr._saved_cache_state.get("s1") == (pl1.signature, pl1.url_tvg, pl1.total)
         with mock.patch.object(mgr.cache, "save_playlist",
                                wraps=mgr.cache.save_playlist) as save:
             pl2 = mgr._refresh_source_inner(mgr.sources[0], None, None, False)
@@ -6583,14 +6588,19 @@ def test_late_search_result_cannot_overwrite_cleared_box(tmp_path):
     try:
         captured = []
         tab._manager.search_async = lambda q, cb: captured.append(cb)
+        tab._set_status("Loaded 12 entries from 1 source(s)")
         tab._on_search("chan")
         assert captured, "global path must go through search_async"
+        assert tab._status_lbl.text() == "Searching…"
         tab._on_search("")  # user clears the box while the scan is in flight
         restored = list(tab._current_items)
         # The stale global result arrives NOW.
         captured[0]({SECTION_LIVE: [Channel(id="late", name="late hit",
                                              url="http://late")]})
         assert tab._current_items == restored
+        # … and the line does not keep saying "Searching…" for good: nothing
+        # else wrote it, and the dropped answer no longer does.
+        assert tab._status_lbl.text() == "Loaded 12 entries from 1 source(s)"
     finally:
         _close_tab(tab)
 
@@ -6616,6 +6626,137 @@ def test_playlist_signature_detects_change(tmp_path):
     # In real parsing ids derive from name+url — an entry change moves the id.
     pl.movies[1].id = "s1::different"
     assert _playlist_signature(pl) != sig1
+
+
+def test_playlist_signature_covers_everything_a_refresh_can_change():
+    """Post-release review of 9.9 (2026-12-12): the signature gates three
+    skips (the cache re-save, the grid rebuild, keeping the live copy on a
+    refresh) but hashed only the entry ids — ids come from name+url (M3U) or
+    the server's own id (Xtream) — so a changed logo, group or extra, a series
+    gaining an episode, a moved section, a changed category or order all
+    looked "unchanged" and were dropped."""
+    import copy
+    from iptv.manager import _playlist_signature
+    from iptv.models import Episode
+    pl = Playlist(source_id="s1")
+    pl.movies = [_movie_item(f"s1::m{i}") for i in range(30)]   # far more than "the first dozen"
+    pl.series = [Series(id="s1::s", name="Show", url="http://x/1.mkv",
+                       episodes=[Episode(season=1, episode=1, url="http://x/1.mkv")])]
+    pl.categories = [Category(name="2021", section="movies", count=12)]
+    pl.channels = [Channel(id="s1::c", name="Chan", url="http://x/c", section="live")]
+    base = _playlist_signature(pl)
+    assert _playlist_signature(pl) == base  # stable for the same content
+
+    def changed(mutate):
+        other = copy.deepcopy(pl)
+        mutate(other)
+        return _playlist_signature(other) != base
+
+    assert changed(lambda p: setattr(p.movies[29], "logo", "http://img/new.png"))  # the LAST entry too
+    assert changed(lambda p: setattr(p.movies[3], "group", "Another group"))
+    assert changed(lambda p: p.movies[0].extra.__setitem__("tvg-name", "new"))
+    assert changed(lambda p: setattr(p.movies[0], "name", "Renamed"))
+    assert changed(lambda p: p.series[0].episodes.append(
+        Episode(season=1, episode=2, url="http://x/2.mkv")))
+    assert changed(lambda p: setattr(p.series[0].episodes[0], "url", "http://x/other.mkv"))
+    # every list on its own — a channel changed with nothing else moving
+    assert changed(lambda p: setattr(p.channels[0], "logo", "http://img/c.png"))
+    assert changed(lambda p: setattr(p.channels[0], "group", "News"))
+    assert changed(lambda p: setattr(p.channels[0], "url", "http://x/c2"))
+    assert changed(lambda p: p.channels.clear())
+    assert changed(lambda p: (p.movies.pop(0), p.channels.append(
+        Channel(id="s1::c2", name="c2", url="http://x/c2", section="live"))))
+    assert changed(lambda p: p.categories.append(Category(name="2022", section="movies", count=1)))
+    assert changed(lambda p: setattr(p.categories[0], "count", 11))
+    assert changed(lambda p: setattr(p, "url_tvg", "http://x/guide.xml"))
+    assert changed(lambda p: p.movies.reverse())   # the list order is what the grid shows
+
+
+def _refresh_text(mgr, text):
+    with mock.patch.object(mgr, "_download_m3u", return_value=text):
+        with mock.patch.object(mgr.epg, "update_async"):
+            return mgr._refresh_source_inner(mgr.sources[0], None, None, False)
+
+
+def test_content_override_reaches_an_already_loaded_source(tmp_path):
+    """Owner feature 2026-11-22 (the user decides live vs VOD per source): it
+    is set on a source that is already loaded, and the next refresh must
+    re-classify it. With the id-only signature the re-classified copy carried
+    the same ids and was dropped as "unchanged" — also from the cache."""
+    from iptv.manager import IPTVManager
+    from iptv.models import PlaylistSource
+    mgr = IPTVManager(sources=[PlaylistSource(id="s1", name="x", kind="m3u_url",
+                                              url="http://example/x.m3u")],
+                      data_dir=str(tmp_path))
+    try:
+        text = '#EXTM3U\n#EXTINF:-1,Some Show\nhttp://s/1.m3u8\n'
+        first = _refresh_text(mgr, text)
+        assert len(first.channels) == 1 and not first.movies
+        mgr.sources[0].content_type = "vod"   # Content: VOD in the source dialog
+        _refresh_text(mgr, text)
+        served = mgr.playlist_for("s1")
+        assert served is not first
+        assert served.channels == [] and [m.name for m in served.movies] == ["Some Show"]
+        cached = mgr.cache.load_playlist("s1")
+        assert len(cached.get("movies", [])) == 1 and not cached.get("channels")
+    finally:
+        mgr.shutdown()
+
+
+def test_refresh_installs_provider_logo_and_group_changes(tmp_path):
+    """A provider that changes a channel's logo or group-title (same name and
+    url, so the same id) must reach the user on the next refresh."""
+    from iptv.manager import IPTVManager
+    from iptv.models import PlaylistSource
+    mgr = IPTVManager(sources=[PlaylistSource(id="s1", name="x", kind="m3u_url",
+                                              url="http://example/x.m3u")],
+                      data_dir=str(tmp_path))
+    try:
+        old = ('#EXTM3U\n#EXTINF:-1 tvg-logo="http://img/a.png" group-title="G1",Chan One\n'
+               'http://s/1.m3u8\n')
+        new = ('#EXTM3U\n#EXTINF:-1 tvg-logo="http://img/b.png" group-title="G2",Chan One\n'
+               'http://s/1.m3u8\n')
+        _refresh_text(mgr, old)
+        _refresh_text(mgr, new)
+        ch = mgr.playlist_for("s1").channels[0]
+        assert (ch.logo, ch.group) == ("http://img/b.png", "G2")
+        cached = mgr.cache.load_playlist("s1")["channels"][0]
+        assert (cached["logo"], cached["group"]) == ("http://img/b.png", "G2")
+
+        # A LOGO-ONLY change (same group): a group change also changes the
+        # category list, so only this step sees the channel content itself.
+        _refresh_text(mgr, new.replace("b.png", "c.png"))
+        ch = mgr.playlist_for("s1").channels[0]
+        assert (ch.logo, ch.group) == ("http://img/c.png", "G2")
+    finally:
+        mgr.shutdown()
+
+
+def test_refresh_installs_new_episodes_of_a_series(tmp_path):
+    """A series gains an episode: the series keeps its id (the grouping key),
+    so an id-only signature never noticed."""
+    from iptv.manager import IPTVManager
+    from iptv.models import PlaylistSource
+    mgr = IPTVManager(sources=[PlaylistSource(id="s1", name="x", kind="m3u_url",
+                                              url="http://example/x.m3u")],
+                      data_dir=str(tmp_path))
+    try:
+        def text_with(n):
+            return "#EXTM3U\n" + "".join(
+                f'#EXTINF:-1 group-title="Series",My Show S01E{i:02d}\nhttp://s/e{i}.mkv\n'
+                for i in range(1, n + 1))
+
+        first = _refresh_text(mgr, text_with(2))
+        assert len(first.series) == 1 and len(first.series[0].episodes) == 2
+        second = _refresh_text(mgr, text_with(3))
+        assert second.series[0].id == first.series[0].id
+        assert second is not first
+        assert [e.url for e in second.series[0].episodes] == [
+            "http://s/e1.mkv", "http://s/e2.mkv", "http://s/e3.mkv"]
+        assert mgr.playlist_for("s1") is second
+        assert len(mgr.cache.load_playlist("s1")["series"][0]["episodes"]) == 3
+    finally:
+        mgr.shutdown()
 
 
 # -- below-normal load priority ----------------------------------------------
@@ -7574,6 +7715,2756 @@ def test_grid_set_tile_title2():
     assert not li.data(_TITLE2_ROLE)
 
 
+# -- post-release review of 9.9 (2026-12-12): the view and playback --------
+# The info view covers the WHOLE picture area, so every path that hands that
+# area to something else has to take it down — not only Play inside the tab.
+
+def _select_quietly(tab, movie=None):
+    """Select a movie on a real-manager tab WITHOUT the network: showing a
+    movie starts an automatic metadata lookup on a worker thread, and with a
+    real manager that is a live request to the metadata providers."""
+    with mock.patch.object(tab._manager, "resolve_metadata"):
+        tab._on_item_selected(movie if movie is not None else _movie_item())
+
+
+def test_info_view_hides_when_playback_starts_from_any_entry_point(tmp_path):
+    """Post-release review of 9.9: only Play in the tab and inside the view
+    took the view down. Open Media File, a torrent, drag-and-drop, the tray
+    toast, the browser extension and the agent's play commands all start
+    through play_file / play_web_stream — the view stayed up over the video
+    (sound, and a still info page on screen)."""
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        clip = tmp_path / "clip.mp4"
+        clip.write_bytes(b"x")
+        with mock.patch.object(tab._player, "play") as play:
+            for start in (lambda: tab.play_file(str(clip)),
+                          lambda: tab.play_web_stream("http://x/y.m3u8", "Web stream"),
+                          lambda: tab.play_web_stream("http://x/z.m3u8")):
+                _select_quietly(tab)
+                _settle()
+                assert tab._detail.isVisibleTo(tab)
+                start()
+                assert play.call_count >= 1
+                assert not tab._detail.isVisible()  # the player has its area again
+
+            # Nothing started (the file is gone): the view stays where it was.
+            _select_quietly(tab)
+            _settle()
+            before = play.call_count
+            tab.play_file(str(tmp_path / "gone.mp4"))
+            assert play.call_count == before and tab._detail.isVisibleTo(tab)
+
+            # The agent's play commands go through the same three doors.
+            from gui.iptv_tab import AgentIPTVBridge
+            bridge = AgentIPTVBridge(tab)
+            movie = _movie_item()
+            for start in (lambda: bridge._do_play_item(movie),
+                          lambda: bridge._do_play_file(str(clip)),
+                          lambda: bridge._do_play_url("http://x/y.m3u8", "Web stream")):
+                _select_quietly(tab, movie)
+                _settle()
+                assert tab._detail.isVisibleTo(tab)
+                start()
+                assert not tab._detail.isVisible()
+    finally:
+        _close_tab(tab)
+
+
+def test_info_view_does_not_come_back_after_fullscreen_when_play_started_inside(tmp_path):
+    """Fullscreen folds the view away and brings it back on exit. If playback
+    started meanwhile (a file dropped on the window, the agent, the tray
+    toast), the view came back over the video."""
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        clip = tmp_path / "clip.mp4"
+        clip.write_bytes(b"x")
+        _select_quietly(tab)
+        _settle()
+        tab._on_player_fullscreen(True)
+        assert not tab._detail.isVisible() and tab._detail_was_visible is True
+        with mock.patch.object(tab._player, "play"):
+            tab.play_file(str(clip))
+        tab._on_player_fullscreen(False)
+        assert not tab._detail.isVisible()
+
+        # Without playback in between the view still comes back.
+        _select_quietly(tab)
+        _settle()
+        tab._on_player_fullscreen(True)
+        tab._on_player_fullscreen(False)
+        assert tab._detail.isVisibleTo(tab)
+    finally:
+        _close_tab(tab)
+
+
+def test_info_view_gives_way_to_the_multiview_grid(tmp_path):
+    """▦ shows the tile grid in the same picture area — under the view, the
+    button looked dead until the view was closed."""
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        _select_quietly(tab)
+        _settle()
+        assert tab._detail.isVisibleTo(tab)
+        tab._player.mv_btn.setChecked(True)
+        grid = tab._player._multiview_grid
+        assert grid is not None and tab._player.video_stack.currentWidget() is grid
+        assert not tab._detail.isVisible()
+        tab._player.mv_btn.setChecked(False)
+    finally:
+        _close_tab(tab)
+
+
+def test_info_view_double_click_does_not_toggle_fullscreen(tmp_path):
+    """The view is a child of the player, whose own double-click toggles
+    fullscreen: an unhandled double-click inside the view (a word of the
+    synopsis, the poster, empty space) used to bubble up and switch the
+    window — which also folded the view away."""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    app = _qt_app()
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        _select_quietly(tab)
+        _settle()
+        with mock.patch.object(tab._player, "_toggle_fullscreen") as toggle:
+            for target in (tab._detail.title, tab._detail.synopsis,
+                           tab._detail.backdrop, tab._detail.viewport()):
+                local = QPointF(target.rect().center())
+                for kind in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease,
+                             QEvent.MouseButtonDblClick):
+                    app.sendEvent(target, QMouseEvent(
+                        kind, local, local,
+                        QPointF(target.mapToGlobal(target.rect().center())),
+                        Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+            assert toggle.call_count == 0
+    finally:
+        _close_tab(tab)
+
+
+def test_info_view_no_artwork_only_once_the_lookup_answered_without_one():
+    """An entry without a picture of its own may still get one from the
+    metadata lookup, so the view says "Loading artwork…" until that lookup
+    answers. It used to keep saying so with nothing left to load: the
+    message only cleared when every provider missed, and a hit that brought
+    a synopsis but no poster left it up forever."""
+    from gui.iptv_tab import _picture_urls, tr
+    panel = _detail_panel()
+    try:
+        movie = _movie_item()
+        assert _picture_urls(movie) == ("", "")
+        panel.show_item(movie)
+        assert panel.backdrop.text() == tr('Loading artwork…')   # a lookup is pending
+        assert not panel._manager.fetch_artwork.called
+
+        # A hit without a picture: nothing is loading any more.
+        panel._manager.resolve_metadata.call_args.args[3](
+            panel._expected_meta_key, {"synopsis": "A film.", "year": "2020"})
+        assert panel.backdrop.text() == tr('No artwork available')
+        assert panel.synopsis.text() == "A film."
+
+        # Every provider missed: the same answer.
+        panel.show_item(movie)
+        panel._manager.resolve_metadata.call_args.args[3](panel._expected_meta_key, {})
+        assert panel.backdrop.text() == tr('No artwork available')
+
+        # A picture that turns up later is still fetched and shown ...
+        panel.show_item(movie)
+        panel._manager.resolve_metadata.call_args.args[3](
+            panel._expected_meta_key, {"poster": "http://img/p.jpg"})
+        assert panel.backdrop.text() == tr('Loading artwork…')
+        assert [c.args[0] for c in panel._manager.fetch_artwork.call_args_list] == [
+            "http://img/p.jpg"]
+
+        # ... and an item that brings its own picture is loading it from the start.
+        with_poster = _movie_item("s1::m2")
+        with_poster.poster = "http://img/mine.jpg"
+        panel._manager.fetch_artwork.reset_mock()
+        panel.show_item(with_poster)
+        assert panel.backdrop.text() == tr('Loading artwork…')
+        assert [c.args[0] for c in panel._manager.fetch_artwork.call_args_list] == [
+            "http://img/mine.jpg"]
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_old_picture_is_dropped_when_the_poster_arrives(tmp_path):
+    """A still (or a logo) is the picture only until a poster turns up. The
+    old picture stayed stored for rescaling, so it was put right back over
+    "Loading artwork…" — and, when the poster was dead, it came back by
+    accident as the picture AND in its own slot as the still."""
+    from PySide6.QtGui import QPixmap
+    from gui.iptv_tab import tr
+    _qt_app()
+    panel = _detail_panel()
+    try:
+        movie = _movie_item()
+        movie.backdrop = "http://img/still.jpg"
+        panel.show_item(movie)
+        panel._artwork_pm = QPixmap(640, 360)   # the still, loaded (kept for rescales)
+        panel._manager.resolve_metadata.call_args.args[3](
+            panel._expected_meta_key, {"poster": "http://img/poster.jpg"})
+        assert panel._expected_artwork_url == "http://img/poster.jpg"
+        assert panel._artwork_pm is None
+        panel.show()
+        panel.resize(1000, 650)
+        _settle()
+        assert panel.backdrop.pixmap().isNull()
+        assert panel.backdrop.text() == tr('Loading artwork…')
+
+        # The poster is dead: a dead poster is no poster — the still is the
+        # picture again, fetched for that, and no longer a second image.
+        panel._manager.fetch_artwork.reset_mock()
+        panel._on_artwork_gone("http://img/poster.jpg")
+        assert panel._expected_artwork_url == "http://img/still.jpg"
+        assert panel.backdrop.text() == tr('Loading artwork…')
+        assert [c.args[0] for c in panel._manager.fetch_artwork.call_args_list] == [
+            "http://img/still.jpg"]
+        assert not panel.still.isVisibleTo(panel)
+
+        # It loads: shown once, as the picture.
+        from PySide6.QtCore import Qt
+        still_file = tmp_path / "still.png"
+        pm = QPixmap(640, 360)
+        pm.fill(Qt.red)
+        assert pm.save(str(still_file))
+        panel._apply_artwork("http://img/still.jpg", str(still_file))
+        _settle()
+        assert not panel.backdrop.pixmap().isNull()
+        assert not panel.still.isVisibleTo(panel)
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_no_artwork_when_the_poster_and_its_fallback_are_dead(tmp_path):
+    """A still that is dead too, no still at all, or a download that cannot
+    be decoded: each ends on "No artwork available" — never on a picture
+    that is not there, never stuck on "Loading…", never in a retry loop."""
+    from PySide6.QtGui import QPixmap
+    from gui.iptv_tab import tr
+    _qt_app()
+    still_file = tmp_path / "not-an-image.png"
+    still_file.write_text("this is not an image", encoding="utf-8")
+    with_poster = _movie_item("s1::m3")
+    with_poster.poster = "http://img/poster.jpg"
+
+    def bring(item):
+        panel = _detail_panel()
+        panel.show_item(item)
+        panel._manager.resolve_metadata.call_args.args[3](
+            panel._expected_meta_key, {"poster": "http://img/poster.jpg"})
+        panel.show()
+        panel.resize(1000, 650)
+        return panel
+
+    # The still is dead too.
+    item = _movie_item()
+    item.backdrop = "http://img/still.jpg"
+    panel = bring(item)
+    try:
+        panel._on_artwork_gone("http://img/poster.jpg")
+        fetched = [c.args[0] for c in panel._manager.fetch_artwork.call_args_list]
+        assert fetched == ["http://img/still.jpg",    # the picture at first
+                           "http://img/poster.jpg",   # the poster the lookup brought
+                           "http://img/still.jpg",    # the still, in its own slot
+                           "http://img/still.jpg"]    # dead poster: the still is the picture again
+        panel._on_artwork_gone("http://img/still.jpg")     # the fallback failed as well
+        _settle()
+        assert panel.backdrop.pixmap().isNull()
+        assert panel.backdrop.text() == tr('No artwork available')
+        assert len(panel._manager.fetch_artwork.call_args_list) == len(fetched)   # no retry
+    finally:
+        _close_panel(panel)
+
+    # No still at all.
+    panel = bring(_movie_item())
+    try:
+        panel._on_artwork_gone("http://img/poster.jpg")
+        _settle()
+        assert panel.backdrop.pixmap().isNull()
+        assert panel.backdrop.text() == tr('No artwork available')
+        assert len(panel._manager.fetch_artwork.call_args_list) == 1
+    finally:
+        _close_panel(panel)
+
+    # The picture downloaded, but it is not an image.
+    panel = bring(with_poster)
+    try:
+        panel._apply_artwork("http://img/poster.jpg", str(still_file))
+        _settle()
+        assert panel.backdrop.pixmap().isNull()
+        assert panel.backdrop.text() == tr('No artwork available')
+    finally:
+        _close_panel(panel)
+
+
+def test_identify_pick_wins_over_late_automatic_metadata(tmp_path):
+    """A manual match says the playlist title is the wrong film, so the
+    automatic lookup for that title must not put its pictures back. A late
+    answer re-added its still under the picked cover (the poster itself was
+    already protected) — and so did every later opening of the entry."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QListWidgetItem
+    from gui.iptv_tab import DetailPanel
+    from iptv.manager import IPTVManager
+    from iptv.models import PlaylistSource
+    _qt_app()
+    mgr = IPTVManager(sources=[PlaylistSource(id="s1", name="x", kind="m3u_url",
+                                              url="http://example/x.m3u")],
+                      data_dir=str(tmp_path))
+    lookups = []   # the lookup's callback, so its answer can arrive LATE
+    mgr.resolve_metadata = mock.Mock(
+        side_effect=lambda section, name, year, cb: lookups.append(cb))
+    mgr.fetch_artwork = mock.Mock()
+    panel = DetailPanel(mgr)
+    found = []
+    panel.artwork_found.connect(lambda item, url: found.append(url))
+    try:
+        movie = _movie_item()
+        panel.show_item(movie)
+        key = panel._expected_meta_key
+
+        li = QListWidgetItem()   # the click on a candidate
+        li.setData(Qt.UserRole, {"code": "ABC-123", "title_cn": "", "duration": 0,
+                                 "title": "The Right Film", "poster": "http://img/right.jpg"})
+        panel._on_pick_candidate(li)
+        assert (movie.poster, movie.override_code) == ("http://img/right.jpg", "ABC-123")
+
+        # The automatic answer lands after the pick.
+        lookups[0](key, {"poster": "http://img/wrong.jpg",
+                         "backdrop": "http://img/wrong-still.jpg",
+                         "synopsis": "Wrong film."})
+        assert (movie.poster, movie.backdrop) == ("http://img/right.jpg", "")
+        assert panel._expected_artwork_url == "http://img/right.jpg"
+        assert not panel.still.isVisibleTo(panel)
+        assert "http://img/wrong.jpg" not in found
+
+        # Opened again later (the match is stamped on from the override
+        # table): the automatic lookup runs for the playlist title — its
+        # still must not land under the picked cover.
+        panel.show_item(movie)
+        lookups[1](panel._expected_meta_key, {"backdrop": "http://img/wrong-still.jpg"})
+        assert movie.backdrop == "" and not panel.still.isVisibleTo(panel)
+
+        # A translation alone is no pick — the title was not declared wrong,
+        # so the automatic still still belongs to the entry.
+        other = _movie_item("s1::m2")
+        panel.show_item(other)
+        mgr.set_entry_override(other, {"display_title": "A Translation"})
+        lookups[-1](panel._expected_meta_key, {"backdrop": "http://img/its-still.jpg"})
+        assert other.backdrop == "http://img/its-still.jpg"
+    finally:
+        _close_panel(panel)
+        mgr.shutdown()
+
+
+def test_episode_header_does_not_carry_over_from_a_channel_guide():
+    """The episode list is shared with the channel guide, whose header is
+    "Upcoming — next 24 h". A series shown next kept that header above its
+    episodes."""
+    from gui.iptv_tab import tr
+    from iptv.models import Episode
+    panel = _detail_panel()
+    try:
+        panel._manager.epg_guide_for = lambda *a, **k: {
+            "now_next": {}, "programmes": [{"start": 1700000000, "title": "News"}]}
+        panel.show_item(Channel(id="c1", name="CNN HD", url="http://x/c.ts",
+                                tvg_id="c1", section=SECTION_LIVE))
+        assert panel.episodes_label.text() == tr('Upcoming — next 24 h')
+        series = Series(id="s1::s", name="Some Series",
+                        episodes=[Episode(season=1, episode=1, url="http://x/1.mkv")])
+        panel.show_item(series)
+        assert panel.episodes_label.text() == tr('Episodes')
+        assert panel.episodes_label.isVisibleTo(panel)
+    finally:
+        _close_panel(panel)
+
+
+def test_content_list_clears_now_playing_when_the_guide_goes_empty(tmp_path):
+    """The column was only ever written when the guide had an answer, so a
+    programme that ended (or a cleared guide) left its old "Now: …" on the
+    row until something else came on."""
+    app = _qt_app()
+    from gui.iptv_tab import ContentList
+    mgr, _pl = _manager_with_playlist(tmp_path)
+    lst = ContentList(mgr)
+    lst.resize(500, 300)
+    answer = {"now": "On Air", "next": "Later"}
+    try:
+        with mock.patch.object(mgr, "epg_now_next_for", side_effect=lambda *a: dict(answer)):
+            lst.set_items([Channel(id="c0", name="Chan 0", url="http://x/0.ts",
+                                   tvg_id="t0", group="G", section=SECTION_LIVE)])
+            lst.show()
+            app.processEvents()
+            app.processEvents()
+            assert "On Air" in lst.item(0, 2).text()
+            answer = {"now": "", "next": ""}   # the programme ended / the guide was cleared
+            lst._refresh_visible_epg()
+            assert lst.item(0, 2).text() == ""
+    finally:
+        lst.hide()
+        mgr.shutdown()
+
+
+# -- hostile / broken input: a playlist line, a guide time -------------------
+
+def test_attr_regex_is_linear_on_a_hostile_line():
+    """Scanning for key="value" used to retry inside every run of key
+    characters: one #EXTINF line made of key characters with no closing ="
+    cost time quadratic in its length — measured 2026-12-12: 20,000
+    characters 1.9 s, 80,000 about 30 s — and a regex match holds the GIL,
+    so the WHOLE app froze on a hostile or broken playlist."""
+    import time as _time
+    from iptv.m3u_parser import _parse_attrs
+
+    def run(key_char, n):
+        line = '#EXTINF:-1 tvg-id="' + key_char * n
+        t0 = _time.perf_counter()
+        attrs, name = _parse_attrs(line)
+        return _time.perf_counter() - t0, attrs, name
+
+    for key_char in "aZ0_-":   # every character class a key is made of
+        elapsed, attrs, name = run(key_char, 80000)
+        assert attrs == {} and name == ""
+        assert elapsed < 1.5, (key_char, elapsed)   # the linear form takes ~5 ms
+    # And it grows with the LENGTH of the line, not with its square: four
+    # times the line is about four times the work (the square: sixteen).
+    small, _, _ = run("a", 80000)
+    large, _, _ = run("a", 320000)
+    assert large < max(8 * small, 0.05), (small, large)
+
+
+def test_attr_regex_matches_exactly_like_the_plain_pattern():
+    """The linear form (a look-behind) must find exactly what the plain
+    key="value" pattern finds — in both of its uses."""
+    import random as _random
+    import re
+    from iptv.m3u_parser import _ATTR_RE
+    plain = re.compile(r'([a-zA-Z0-9_-]+)="([^"]*)"')
+    rng = _random.Random(20261212)
+    lines = [
+        '#EXTINF:-1 tvg-id="c1" tvg-name="Foo, Bar" group-title="News;HD",CNN HD',
+        '#EXTINF:-1,CNN HD', 'a="x"b="y"', 'a="x b="c"', '"a="b"', 'a=="v"',
+        'éa="v"', '-a="v"', '_="v"', '9="v"', 'a="unclosed', '="v"', '',
+    ]
+    lines += ["".join(rng.choice('abZ019_-"= ,#.é') for _ in range(rng.randrange(0, 36)))
+              for _ in range(5000)]
+    for line in lines:
+        assert _ATTR_RE.findall(line) == plain.findall(line), line
+        assert _ATTR_RE.sub("", line) == plain.sub("", line), line
+
+
+def test_guide_times_outside_the_calendar_do_not_raise():
+    """time.localtime raises for a time it cannot represent — before 1970 or
+    past the calendar, depending on the platform. A broken or hostile guide
+    carried such values into every "Now: …" line."""
+    import time as _time
+    from gui.iptv_tab import _fmt_now_title, _fmt_prog
+    bad = _unrepresentable_time()
+    text = _fmt_prog("News", bad, 1700003600)
+    assert text.startswith("--:--") and text.endswith("  News")
+    assert _fmt_prog("X", bad, bad) == "--:--–--:--  X"
+    assert _fmt_prog("X", "yesterday", 3600).startswith("--:--")   # not even a number
+    assert _fmt_prog("X", 0, bad) == "X"                            # no start: title only
+    # An ordinary programme is formatted exactly as before.
+    start, end = 1700000000, 1700003600
+    assert _fmt_prog("News", start, end) == "{}–{}  News".format(
+        _time.strftime("%H:%M", _time.localtime(start)),
+        _time.strftime("%H:%M", _time.localtime(end)))
+    assert _fmt_now_title({"now": "News", "now_start": bad,
+                           "now_end": 1700003600}).startswith("--:--")
+    assert _fmt_now_title({"now": "", "now_start": 0, "now_end": 0}) == ""
+
+
+def test_play_still_starts_for_a_channel_with_a_broken_guide_time(tmp_path):
+    """The Play button / double-click on such a channel did nothing: the
+    status line ("Loading CNN… — 18:30–19:00 News Hour") was built before
+    the player was called, and building it raised."""
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        ch = tab._manager.playlist_for("a").channels[0]
+        broken = {"now": "News", "now_start": _unrepresentable_time(),
+                  "now_end": 1700003600}
+        with mock.patch.object(tab._manager, "epg_now_next_for", return_value=broken):
+            with mock.patch.object(tab._player, "play") as play:
+                tab._play_item(ch)
+        assert play.call_args.args[0] is ch
+    finally:
+        _close_tab(tab)
+
+
+def test_channel_info_view_survives_a_broken_guide_time():
+    """Same guide, same channel, Select instead of Play: the view is built
+    top to bottom, so the old raise left it half-made."""
+    panel = _detail_panel()
+    try:
+        bad = _unrepresentable_time()
+        panel._manager.epg_guide_for = lambda *a, **k: {
+            "now_next": {"now": "News", "now_start": bad, "now_end": 1700003600},
+            "programmes": [{"start": bad, "title": "Outside the calendar"},
+                           {"start": 1700000000, "title": "A normal one"}]}
+        panel.show_item(Channel(id="c1", name="CNN HD", url="http://x/c.ts",
+                                tvg_id="c1", section=SECTION_LIVE))
+        rows = [panel.episodes.item(i).text() for i in range(panel.episodes.count())]
+        assert rows[0].startswith("--:--") and rows[0].endswith("Outside the calendar")
+        assert "--:--" not in rows[1] and rows[1].endswith("A normal one")
+        assert panel.synopsis.text().startswith("Now: --:--")
+        assert panel.play_btn.isVisibleTo(panel)
+    finally:
+        _close_panel(panel)
+
+
+# -- independent review of the hotfix itself (2026-12-12) ---------------------
+
+def _unrepresentable_time():
+    """A guide time this platform's ``time.localtime`` cannot represent
+    (Windows rejects anything before 1970; 64-bit POSIX needs far larger
+    values), so the same test holds everywhere."""
+    import time as _time
+    for ts in (-86400, 4102444799, 10 ** 12, 10 ** 18, -(10 ** 18)):
+        try:
+            _time.localtime(ts)
+        except Exception:
+            return ts
+    raise AssertionError("no unrepresentable time found on this platform")
+
+
+def test_manual_refresh_keeps_the_generation_the_grid_shows(tmp_path):
+    """A flaw in the 9.9 "unchanged content" shortcut itself: ⟳ and a
+    settings reload run the load sweep again, and the sweep first installs a
+    copy built from the CACHE as the served playlist. With content that did
+    not change the tab then skipped the grid rebuild — so the grid kept the
+    PREVIOUS objects while the manager served the new ones. A favorite
+    ticked on the grid, or an Identify pick, landed on objects nothing
+    served any more: the Favorites list missed it until the next rebuild."""
+    from iptv.manager import IPTVManager
+    from iptv.models import PlaylistSource
+    mgr = IPTVManager(sources=[PlaylistSource(id="s1", name="x", kind="m3u_url",
+                                              url="http://example/x.m3u")],
+                      data_dir=str(tmp_path))
+    text = '#EXTM3U\n#EXTINF:-1 group-title="Movies",Film One\nhttp://s/1.mkv\n'
+    published = []
+    try:
+        with mock.patch.object(mgr, "_download_m3u", return_value=text):
+            with mock.patch.object(mgr.epg, "update_async"):
+                src = mgr.sources[0]
+                mgr._load_one(src, None, lambda ok, pl: published.append(pl), True)
+                first = mgr.playlist_for("s1")
+                assert first.total == 1 and published[-1] is first
+
+                published.clear()
+                events = []                       # ⟳: what is published, and when
+                mgr._download_m3u = lambda *a, **k: events.append("refresh") or text
+                mgr._load_one(src, None, lambda ok, pl: (published.append(pl),
+                                                        events.append("publish")), True)
+        served = mgr.playlist_for("s1")
+        assert served is first                    # still the objects the grid is bound to
+        # The LOADED copy is handed over before the refresh starts (a reload
+        # that removed the source on show needs it to move the pane at once),
+        # the fresh result after it.
+        assert events == ["publish", "refresh", "publish"]
+        assert published and all(p is first for p in published)
+        mgr.toggle_favorite(first.movies[0])     # ticked on the tile the user sees
+        assert [f.name for f in mgr.favorites("s1")] == ["Film One"]
+
+        # Content that DID change still brings the new generation.
+        published.clear()
+        with mock.patch.object(mgr, "_download_m3u",
+                               return_value=text + "#EXTINF:-1 group-title=\"Movies\",Film Two\n"
+                                                  "http://s/2.mkv\n"):
+            with mock.patch.object(mgr.epg, "update_async"):
+                mgr._load_one(src, None, lambda ok, pl: published.append(pl), True)
+        assert mgr.playlist_for("s1") is not first
+        assert mgr.playlist_for("s1").total == 2
+    finally:
+        mgr.shutdown()
+
+
+def test_tab_follows_a_new_object_generation_even_with_equal_content(tmp_path):
+    """The tab's half of the same guard: a rebuild may be skipped only for
+    the VERY objects the grid shows. A new object generation with equal
+    content has to be followed (the manager keeps the live objects on
+    identical content — this is the belt to that brace)."""
+    import copy
+    from iptv.manager import _playlist_signature
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        tab._current_source_id = "a"
+        pl = tab._manager.playlist_for("a")
+        pl.signature = _playlist_signature(pl)
+        tab._on_load_done(True, pl)
+        _settle()
+        shown = list(tab._current_items)
+        assert shown and all(any(i is c for c in pl.channels) for i in shown)
+
+        tab._on_load_done(True, pl)               # the same objects again: nothing to do
+        assert all(any(i is c for c in pl.channels) for i in tab._current_items)
+
+        other = copy.deepcopy(pl)                 # equal content, new objects
+        tab._manager._playlists["a"] = other
+        tab._on_load_done(True, other)
+        _settle()
+        # Identity, not equality: two equal entries are still different objects.
+        assert tab._current_items
+        assert all(any(i is c for c in other.channels) for i in tab._current_items)
+        assert not any(i is c for i in tab._current_items for c in pl.channels)
+    finally:
+        _close_tab(tab)
+
+
+def test_renamed_source_shows_its_new_name_after_a_reload(tmp_path):
+    """The tree label is the source's NAME, which is not part of the content
+    signature: with the unchanged-content skip it kept the old name until
+    the next full rebuild."""
+    from iptv.manager import _playlist_signature
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        tab._current_source_id = "a"
+        pl = tab._manager.playlist_for("a")
+        pl.signature = _playlist_signature(pl)
+
+        def top_texts():
+            tree = tab._tree
+            return [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+
+        tab._on_load_done(True, pl)
+        assert any(t.startswith("Provider A") for t in top_texts())
+        tab._manager.sources[0].name = "Renamed A"
+        tab._on_load_done(True, pl)               # the publish that follows a settings reload
+        texts = top_texts()
+        assert any(t.startswith("Renamed A") for t in texts), texts
+        assert not any(t.startswith("Provider A") for t in texts), texts
+    finally:
+        _close_tab(tab)
+
+
+def test_partial_xtream_load_keeps_the_episodes_it_failed_to_fetch(tmp_path):
+    """A full-content signature sees a difference the id-only one did not:
+    one failed series lookup leaves that series with no episodes. The
+    partial copy must not replace a healthy one with holes — the episodes
+    the healthy copy holds for a series that came back EMPTY are carried
+    over (the loader marks such a load with ``error``). A series that is new
+    or renamed gets nothing carried over: a switched server must not
+    inherit the old one's episode links."""
+    from iptv import xtream
+    from iptv.manager import IPTVManager
+    from iptv.models import Episode, PlaylistSource
+
+    def series(sid, name, eps):
+        return Series(id=make_id("s1", "series", sid), name=name,
+                      episodes=[Episode(season=1, episode=e,
+                                        url=f"http://x:8080/series/u/p/{sid}-{e}.mp4")
+                                for e in eps])
+
+    mgr = IPTVManager(sources=[PlaylistSource(id="s1", name="x", kind="xtream",
+                                              url="http://x:8080", username="u", password="p")],
+                      data_dir=str(tmp_path))
+    healthy = xtream.XtreamPlaylist(source_id="s1")
+    healthy.series = [series("7", "Show A", [1, 2]), series("8", "Show B", [1])]
+    broken = xtream.XtreamPlaylist(
+        source_id="s1",
+        error=xtream.XtreamLoadError(xtream.XtreamErrorKind.UNREACHABLE,
+                                     "The Xtream provider could not be reached."))
+    broken.series = [series("7", "Show A", []), series("8", "Show B", [1])]  # Show A's lookup failed
+    other_server = xtream.XtreamPlaylist(source_id="s1", error=broken.error)
+    other_server.series = [series("7", "Another Show", []), series("9", "Show C", [1, 2])]
+    try:
+        src = mgr.sources[0]
+        with mock.patch.object(xtream, "load_playlist", side_effect=[healthy, broken]):
+            with mock.patch.object(mgr.epg, "update_async"):
+                first = mgr._refresh_source_inner(src, None, None, False)
+                assert [len(s.episodes) for s in first.series] == [2, 1]
+                with mock.patch.object(mgr.cache, "save_playlist",
+                                       wraps=mgr.cache.save_playlist) as save:
+                    second = mgr._refresh_source_inner(src, None, None, False)
+                    assert save.call_count == 0     # the healthy cache was not overwritten
+        assert second is first and mgr.playlist_for("s1") is first
+        assert [len(s.episodes) for s in second.series] == [2, 1]
+        assert second.stale                      # and the status says so
+        assert len(mgr.cache.load_playlist("s1")["series"][0]["episodes"]) == 2
+
+        # A different server: nothing is carried over.
+        with mock.patch.object(xtream, "load_playlist", return_value=other_server):
+            with mock.patch.object(mgr.epg, "update_async"):
+                third = mgr._refresh_source_inner(src, None, None, False)
+        assert third is not first and mgr.playlist_for("s1") is third
+        assert sorted((s.name, len(s.episodes)) for s in third.series) == [
+            ("Another Show", 0), ("Show C", 2)]
+
+        # The same failure next to a REAL change: a new generation, with the
+        # change kept (nothing is carried over a list that came back filled).
+        partly = xtream.XtreamPlaylist(source_id="s1", error=broken.error)
+        partly.series = [series("9", "Show C", [1, 2, 3]),   # a new episode
+                         series("7", "Another Show", [])]    # its lookup failed again
+        with mock.patch.object(xtream, "load_playlist", return_value=partly):
+            with mock.patch.object(mgr.epg, "update_async"):
+                fourth = mgr._refresh_source_inner(src, None, None, False)
+        assert fourth is not third and mgr.playlist_for("s1") is fourth
+        assert sorted((s.name, len(s.episodes)) for s in fourth.series) == [
+            ("Another Show", 0), ("Show C", 3)]
+
+        # A failed series beside a real change: the change AND the carried-over episodes.
+        carried = xtream.XtreamPlaylist(source_id="s1", error=broken.error)
+        carried.series = [series("9", "Show C", []),            # its lookup failed
+                          series("7", "Another Show", [1, 2])]  # fetched fine now
+        with mock.patch.object(xtream, "load_playlist", return_value=carried):
+            with mock.patch.object(mgr.epg, "update_async"):
+                fifth = mgr._refresh_source_inner(src, None, None, False)
+        assert fifth is not fourth and mgr.playlist_for("s1") is fifth
+        show_c = next(s for s in fifth.series if s.name == "Show C")
+        assert [e.url for e in show_c.episodes] == [
+            f"http://x:8080/series/u/p/9-{e}.mp4" for e in (1, 2, 3)]
+        assert sorted((s.name, len(s.episodes)) for s in fifth.series) == [
+            ("Another Show", 2), ("Show C", 3)]
+
+        # A HEALTHY load is taken at its word: a series with no episodes has
+        # none — nothing is carried over without a load error.
+        removed = xtream.XtreamPlaylist(source_id="s1")
+        removed.series = [series("9", "Show C", []), series("7", "Another Show", [1])]
+        with mock.patch.object(xtream, "load_playlist", return_value=removed):
+            with mock.patch.object(mgr.epg, "update_async"):
+                sixth = mgr._refresh_source_inner(src, None, None, False)
+        assert sixth is not fifth and mgr.playlist_for("s1") is sixth
+        assert sorted((s.name, len(s.episodes)) for s in sixth.series) == [
+            ("Another Show", 1), ("Show C", 0)]
+    finally:
+        mgr.shutdown()
+
+
+def test_signature_survives_the_cache_round_trip(tmp_path):
+    """Startup compares a FRESH parse with the copy built from the cache. Every
+    field must keep the same repr through asdict → JSON → **kwargs, or the
+    two never match and each launch rebuilds the grid for nothing. (The
+    manager hashes before favorites/overrides are stamped on, on both
+    sides.)"""
+    import json as _json
+    from iptv import xtream
+    from iptv.manager import (IPTVManager, _playlist_from_cache, _playlist_signature,
+                              _playlist_to_cache)
+    from iptv.models import Episode, PlaylistSource
+    mgr = IPTVManager(sources=[
+        PlaylistSource(id="m", name="m", kind="m3u_url", url="http://example/m.m3u"),
+        PlaylistSource(id="x", name="x", kind="xtream", url="http://x:8080",
+                       username="u", password="p")], data_dir=str(tmp_path))
+    text = ('#EXTM3U\n'
+            '#EXTINF:-1 tvg-id="c1" tvg-name="Chan, One" tvg-logo="http://img/c.png" '
+            'group-title="News;HD",Chan One\nhttp://s/1.ts\n'
+            '#EXTINF:-1 tvg-id="c2" group-title="News",Chan Two\nhttp://s/2.ts\n'
+            '#EXTINF:-1 group-title="Movies",Film (2020)\nhttp://s/f.mkv\n'
+            '#EXTINF:-1 group-title="Series",My Show S01E01\nhttp://s/e1.mkv\n'
+            '#EXTINF:-1 group-title="Series",My Show S01E02\nhttp://s/e2.mkv\n'
+            '#EXTINF:-1 group-title="Series",My Show S02E01\nhttp://s/e3.mkv\n')
+    xpl = xtream.XtreamPlaylist(source_id="x")
+    xpl.channels = [Channel(id=make_id("x", "live", "1"), name="X Chan",
+                            url="http://x:8080/live/u/p/1.ts", logo="http://x/c.png",
+                            group="X News", section=SECTION_LIVE, tvg_id="x1",
+                            extra={"stream_id": "1"})]
+    xpl.movies = [Movie(id=make_id("x", "movie", "2"), name="X Film",
+                        url="http://x:8080/movie/u/p/2.mp4", section=SECTION_MOVIES,
+                        year="2021")]
+    xpl.series = [Series(id=make_id("x", "series", "3"), name="X Show", group="X Series",
+                         section=SECTION_SERIES,
+                         extra={"series_id": "3", "category_id": "9"},
+                         episodes=[Episode(season=1, episode=1,
+                                           url="http://x:8080/series/u/p/3.mp4",
+                                           title="Pilot", extra={"episode_id": "31"})])]
+
+    def roundtrip(fresh, sid):
+        assert fresh.signature == _playlist_signature(fresh)
+        cached = _json.loads(_json.dumps(_playlist_to_cache(fresh)))   # what the cache holds
+        back = _playlist_from_cache(sid, cached)
+        assert back.total == fresh.total
+        assert _playlist_signature(back) == fresh.signature
+        for field in ("channels", "movies", "series", "categories"):
+            assert [repr(i) for i in getattr(back, field)] == \
+                [repr(i) for i in getattr(fresh, field)], field
+
+    try:
+        src_m, src_x = mgr.sources
+        with mock.patch.object(mgr, "_download_m3u", return_value=text):
+            with mock.patch.object(mgr.epg, "update_async"):
+                m = mgr._refresh_source_inner(src_m, None, None, False)
+        with mock.patch.object(xtream, "load_playlist", return_value=xpl):
+            with mock.patch.object(mgr.epg, "update_async"):
+                x = mgr._refresh_source_inner(src_x, None, None, False)
+        assert (len(m.channels), len(m.movies), len(m.series),
+                len(m.series[0].episodes)) == (2, 1, 1, 3)
+        roundtrip(m, "m")
+        roundtrip(x, "x")
+    finally:
+        mgr.shutdown()
+
+
+def test_a_later_successful_refresh_clears_the_failed_note(tmp_path):
+    """Found 2026-12-13 while reviewing the 10.0 hotfix (older than it): after
+    ONE failed refresh the live copy is marked ``stale`` — and every later
+    refresh with unchanged content kept that copy exactly as it was, so the
+    status line went on saying "refresh failed; showing cached data" although
+    the refresh had succeeded."""
+    from iptv.manager import IPTVManager
+    from iptv.models import PlaylistSource
+    mgr = IPTVManager(
+        sources=[PlaylistSource(id="s1", name="x", kind="m3u_url",
+                                url="http://example/x.m3u")],
+        data_dir=str(tmp_path))
+    text = ('#EXTM3U\n'
+            '#EXTINF:-1 group-title="Movies",Title One\n'
+            'http://t27.cdn2020.com/video/m3u8/2025/09/06/abc12345/index.m3u8\n')
+    src = mgr.sources[0]
+
+    def refresh(download):
+        with mock.patch.object(mgr, "_download_m3u", return_value=download):
+            return mgr._refresh_source_inner(src, None, None, True)
+
+    try:
+        first = refresh(text)
+        assert not first.stale
+        failed = refresh(None)
+        assert failed is first and failed.stale        # the note is right here
+        again = refresh(text)                          # unchanged content: the same generation …
+        assert again is first and not again.stale      # … and no longer "failed"
+        again = refresh(None)                          # it follows the next failure again …
+        assert again is first and again.stale
+        again = refresh(text)                          # … and the next success
+        assert again is first and not again.stale
+    finally:
+        mgr.shutdown()
+
+
+def test_partial_load_never_overwrites_the_cache_of_a_healthy_copy(tmp_path):
+    """(Security review of the 10.0 hotfix.) The hole-filling in the Xtream
+    test above covers a series that came back empty. A whole list request can
+    fail too — the loader then returns that section short or empty, with
+    ``error`` set — and that copy was saved over the healthy cache: the next
+    start would have shown the holes with no word about why. The live copy
+    still takes the partial load (the status line reports the failed one),
+    but the cache keeps the good copy until a healthy load replaces it."""
+    from iptv import xtream
+    from iptv.manager import IPTVManager
+    from iptv.models import Channel, PlaylistSource
+    mgr = IPTVManager(sources=[PlaylistSource(id="s1", name="x", kind="xtream",
+                                              url="http://x:8080", username="u", password="p")],
+                      data_dir=str(tmp_path))
+
+    def chan(cid):
+        return Channel(id=make_id("s1", "live", cid), name=f"Chan {cid}",
+                       url=f"http://x:8080/live/u/p/{cid}.ts", section=SECTION_LIVE)
+
+    def playlist(channels, error=None):
+        pl = xtream.XtreamPlaylist(source_id="s1", error=error)
+        pl.channels = channels
+        return pl
+
+    unreachable = xtream.XtreamLoadError(xtream.XtreamErrorKind.UNREACHABLE,
+                                         "The Xtream provider could not be reached.")
+    cached = lambda: [c["name"] for c in mgr.cache.load_playlist("s1")["channels"]]
+
+    def load(pl):
+        with mock.patch.object(xtream, "load_playlist", return_value=pl):
+            with mock.patch.object(mgr.epg, "update_async"):
+                with mock.patch.object(mgr.cache, "save_playlist",
+                                       wraps=mgr.cache.save_playlist) as save:
+                    out = mgr._refresh_source_inner(mgr.sources[0], None, None, True)
+                    return out, save.call_count
+
+    try:
+        first, saved = load(playlist([chan("1"), chan("2")]))
+        assert saved == 1 and cached() == ["Chan 1", "Chan 2"]
+
+        # The second category's request failed: the live copy takes the short
+        # list, the healthy cache is not touched.
+        short, saved = load(playlist([chan("1")], unreachable))
+        assert saved == 0
+        assert short is not first and [c.name for c in short.channels] == ["Chan 1"]
+        assert [c.name for c in mgr.playlist_for("s1").channels] == ["Chan 1"]
+        assert cached() == ["Chan 1", "Chan 2"]
+
+        # The list request failed outright: an empty section — the same rule,
+        # although the loaded copy is itself a partial one (each later partial
+        # load used to cut the cache down further).
+        empty, saved = load(playlist([], unreachable))
+        assert saved == 0 and empty.total == 0 and cached() == ["Chan 1", "Chan 2"]
+
+        # A HEALTHY load is saved again …
+        third, saved = load(playlist([chan("1"), chan("2"), chan("3")]))
+        assert saved == 1
+        assert [c.name for c in mgr.playlist_for("s1").channels] == ["Chan 1", "Chan 2", "Chan 3"]
+        assert cached() == ["Chan 1", "Chan 2", "Chan 3"]
+        # … also while a loaded copy WITH content is on show (the rule must not
+        # become "nothing is ever saved").
+        fourth, saved = load(playlist([chan("1"), chan("2"), chan("3"), chan("4")]))
+        assert saved == 1 and len(cached()) == 4
+
+        # A HEALTHY load that DROPPED an entry is saved: removals are real.
+        smaller, saved = load(playlist([chan("1"), chan("2")]))
+        assert saved == 1 and cached() == ["Chan 1", "Chan 2"]
+
+        # And with NO healthy copy to protect (the first load ever is a partial
+        # one) it is still cached — something is better than nothing.
+        mgr2 = IPTVManager(sources=[PlaylistSource(id="s9", name="y", kind="xtream",
+                                                   url="http://y:8080", username="u", password="p")],
+                           data_dir=str(tmp_path / "second"))
+        c9 = Channel(id=make_id("s9", "live", "1"), name="Chan 9",
+                     url="http://y:8080/live/u/p/1.ts", section=SECTION_LIVE)
+        partial = xtream.XtreamPlaylist(source_id="s9", error=unreachable)
+        partial.channels = [c9]
+        try:
+            with mock.patch.object(xtream, "load_playlist", return_value=partial):
+                with mock.patch.object(mgr2.epg, "update_async"):
+                    mgr2._refresh_source_inner(mgr2.sources[0], None, None, True)
+            assert [c["name"] for c in mgr2.cache.load_playlist("s9")["channels"]] == ["Chan 9"]
+        finally:
+            mgr2.shutdown()
+    finally:
+        mgr.shutdown()
+
+
+def test_info_view_dead_poster_stays_dead_when_the_lookup_answers():
+    """(Security review of the 10.0 hotfix.) The entry's own poster is dead and
+    its still has taken its place — then the metadata lookup answers, and the
+    view put the dead poster back on show: "Loading…", a second request for
+    it, and the still a second time in its own slot — and the whole fallback
+    again once it had failed."""
+    from gui.iptv_tab import tr
+    panel = _detail_panel()
+    try:
+        movie = _movie_item()
+        movie.poster = "http://img/poster.jpg"
+        movie.backdrop = "http://img/still.jpg"
+        panel.show_item(movie)
+        assert [c.args[0] for c in panel._manager.fetch_artwork.call_args_list] == [
+            "http://img/poster.jpg",     # the poster is the picture
+            "http://img/still.jpg"]      # the still, in its own slot
+        panel._on_artwork_gone("http://img/poster.jpg")
+        assert panel._expected_artwork_url == "http://img/still.jpg"   # the still is the picture now
+        panel._manager.fetch_artwork.reset_mock()
+
+        # The lookup answers late, without a poster of its own.
+        panel._manager.resolve_metadata.call_args.args[3](
+            panel._expected_meta_key, {"synopsis": "A film."})
+        assert panel._manager.fetch_artwork.call_args_list == []        # the dead poster is not asked for again
+        assert panel._expected_artwork_url == "http://img/still.jpg"
+        assert panel.backdrop.text() == tr('Loading artwork…')
+        assert not panel.still.isVisibleTo(panel)                      # not a second image beside itself
+        assert panel.synopsis.text() == "A film."                      # the answer itself still lands
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_identify_pick_with_a_dead_cover_shows_no_other_film_logo(tmp_path):
+    """(Security review of the 10.0 hotfix.) A pick replaces the cover and
+    clears the still — but the entry keeps the logo of the playlist title the
+    pick just declared wrong. When the picked cover turned out dead, that
+    logo (another film's) became the picture. A wrong picture is worse than
+    none. Without a pick the logo stays a legitimate fallback."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QListWidgetItem
+    from gui.iptv_tab import DetailPanel, tr
+    from iptv.manager import IPTVManager
+    from iptv.models import PlaylistSource
+    _qt_app()
+    mgr = IPTVManager(sources=[PlaylistSource(id="s1", name="x", kind="m3u_url",
+                                              url="http://example/x.m3u")],
+                      data_dir=str(tmp_path))
+    mgr.resolve_metadata = mock.Mock()
+    mgr.fetch_artwork = mock.Mock()
+    panel = DetailPanel(mgr)
+
+    def picked():
+        return [c.args[0] for c in mgr.fetch_artwork.call_args_list]
+
+    try:
+        movie = _movie_item()
+        movie.logo = "http://img/other-film-logo.png"     # the playlist's tvg-logo
+        panel.show_item(movie)
+        li = QListWidgetItem()                             # the click on a candidate
+        li.setData(Qt.UserRole, {"code": "ABC-123", "title_cn": "", "duration": 0,
+                                 "title": "The Right Film", "poster": "http://img/right.jpg"})
+        panel._on_pick_candidate(li)
+        assert (movie.poster, movie.override_code) == ("http://img/right.jpg", "ABC-123")
+        mgr.fetch_artwork.reset_mock()
+
+        panel._on_artwork_gone("http://img/right.jpg")     # the picked cover is dead
+        assert picked() == []                              # not the logo of the film the pick replaced
+        assert panel._expected_artwork_url == "http://img/right.jpg"
+        assert panel.backdrop.text() == tr('No artwork available')
+
+        # Without a pick the logo is the fallback it always was.
+        other = _movie_item("s1::m2")
+        other.poster, other.logo = "http://img/dead.jpg", "http://img/its-own-logo.png"
+        panel.show_item(other)
+        mgr.fetch_artwork.reset_mock()
+        panel._on_artwork_gone("http://img/dead.jpg")
+        assert picked() == ["http://img/its-own-logo.png"]
+        assert panel._expected_artwork_url == "http://img/its-own-logo.png"
+    finally:
+        _close_panel(panel)
+        mgr.shutdown()
+
+
+def test_provider_strings_are_cut_to_a_paintable_length(tmp_path, caplog):
+    """(Security review of the 10.0 hotfix; measured 2026-12-13.) Names, group
+    names and guide titles come from the provider and are painted with NO
+    click — tiles, rows, the sidebar, the guide lines, the strip over the
+    video. A 4 MB one costs about half a second of GUI time per tile per
+    repaint, and a guide may be 256 MB long: a hostile provider could freeze
+    the Play tab. WHAT IS PAINTED is cut to a paintable length; the entry
+    itself keeps its text."""
+    from gui.iptv_tab import (_EPG_ROLE, _PAINT_TEXT_LIMIT, _TITLE2_ROLE,
+                              _fmt_now_title, _paint_text)
+    limit = _PAINT_TEXT_LIMIT
+    assert len(_paint_text("N" * 2_000_000)) == limit
+    assert _paint_text("A  B ") == "A  B "            # length only: nothing plausible is touched
+    assert _paint_text(None) == "" and _paint_text(7) == "7"
+    assert len(_fmt_now_title({"now": "N" * 2_000_000, "now_start": 1, "now_end": 2})) <= limit + 20
+
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        big = "N" * 2_000_000
+        pl = tab._manager.playlist_for("a")
+        pl.channels = []
+        for i in range(2):
+            ch = Channel(id=make_id("a", "live", str(i)), name=big + str(i),
+                         url=f"http://a/{i}.ts", group=big, section=SECTION_LIVE)
+            ch.display_title = big
+            pl.channels.append(ch)
+        pl.categories = [Category(name=big, section=SECTION_LIVE, count=2)]
+        tab._current_source_id = "a"
+        tab._on_load_done(True, pl)
+        _settle()
+        assert len(pl.channels[0].name) > limit           # the entry keeps its text
+
+        def tree_texts(node):
+            out = [node.text(0)]
+            for i in range(node.childCount()):
+                out.extend(tree_texts(node.child(i)))
+            return out
+
+        texts = [t for i in range(tab._tree.topLevelItemCount())
+                 for t in tree_texts(tab._tree.topLevelItem(i))]
+        assert any(t.startswith("N") for t in texts)      # the group name is in the sidebar …
+        assert all(len(t) <= limit + 40 for t in texts), [len(t) for t in texts]   # … and cut
+
+        grid = tab._grid
+        assert grid.count() == 2
+        assert [len(grid.item(i).text()) for i in range(2)] == [limit, limit]
+        assert [len(grid.item(i).data(_TITLE2_ROLE) or "") for i in range(2)] == [limit, limit]
+
+        guide = {"now": big, "now_start": 1700000000, "now_end": 1700003600}
+        tab._manager.epg_now_next_for = mock.Mock(return_value=guide)
+        grid._update_epg_tiles(full=True)
+        assert all(len(grid.item(i).data(_EPG_ROLE)) <= limit + 20 for i in range(2))
+        grid.set_tile_title2(pl.channels[0], big)        # a late Identify / translation result
+        assert len(grid.item(0).data(_TITLE2_ROLE)) == limit
+
+        # The list view: name, category, and "Now Playing" for the rows in view.
+        tab._set_view("list")
+        _settle()
+        rows = tab._list
+        assert rows.rowCount() == 2
+        assert [len(rows.item(r, c).text()) for r in range(2) for c in (0, 1)] == [limit] * 4
+        rows._refresh_visible_epg()
+        assert all(len(rows.item(r, 2).text()) <= limit + 20 for r in range(2))
+
+        # The channel info view: title, group, the Now/Next lines, the guide rows.
+        tab._manager.epg_guide_for = mock.Mock(return_value={
+            "now_next": {"now": big, "now_start": 1700000000, "now_end": 1700003600,
+                         "next": big, "next_start": 1700003600, "next_end": 1700007200},
+            "programmes": [{"start": 1700000000, "title": big}]})
+        tab._detail.show_item(pl.channels[0])
+        view = tab._detail
+        assert len(view.title.text()) == limit
+        assert len(view.meta_lbl.text()) == limit
+        # "Now: " + times + the title + "  (42 %)" around the cut title.
+        assert all(len(line) <= limit + 30 for line in view.synopsis.text().split("\n"))
+        assert len(view.episodes.item(0).text()) <= limit + 10
+
+        # A movie's own name (the metadata lookup is stubbed: no network).
+        tab._manager.resolve_metadata = mock.Mock()
+        view.show_item(_movie_item("a::m1", big))
+        assert len(view.title.text()) == limit
+        # A series' episode rows: the title is the provider's too.
+        from iptv.models import Episode as _Episode, Series as _Series
+        view.show_item(_Series(id=make_id("a", "series", "s8"), name=big,
+                               episodes=[_Episode(season=1, episode=2, title=big,
+                                                  url="http://a/e2.mp4")]))
+        assert len(view.title.text()) == limit
+        assert view.episodes.item(0).text() == "— Season 1 —"    # the header comes first
+        assert view.episodes.item(1).text().startswith("S01E02  N")
+        assert len(view.episodes.item(1).text()) <= limit + 12
+
+        # The strip over the video.
+        tab._player._set_now_playing(big, big, big)
+        assert len(tab._player.np_title_lbl.text()) <= limit
+        assert len(tab._player.np_sub_lbl.text()) <= limit
+        assert len(tab._player.np_title_lbl.toolTip()) <= limit       # shown on hover, no click
+
+        # The playback error overlay appears by itself when a play attempt fails.
+        tab._player._current_item = pl.channels[0]
+        tab._player._show_error("boom")
+        assert tab._player.error_hint.text().startswith("Item: N")
+        assert len(tab._player.error_hint.text()) <= limit + 10
+        # … and the Play click itself: what it writes into the status line.
+        tab._player.play = lambda item: None
+        tab._play_item(pl.channels[0])
+        # (the name and the guide line on it are each cut on their own)
+        assert tab._status_lbl.text().startswith("Loading N")
+        assert len(tab._status_lbl.text()) <= 2 * limit + 60
+        tab.play_web_stream("http://a/x.m3u8", title="T" * 2_000_000)
+        assert tab._status_lbl.text().startswith("Playing T")
+        assert len(tab._status_lbl.text()) <= limit + 10
+
+        # … and what a CLICK brings to the screen: the box of a download
+        # confirmation lays its text out once, but the line of a download
+        # that failed to queue is repainted for as long as it shows, and
+        # the placeholder's initials are searched for on the GUI thread.
+        import logging
+        from PySide6.QtWidgets import QMessageBox
+        from gui import iptv_tab as tab_mod
+        from iptv.models import Episode, Series
+        series = Series(id=make_id("a", "series", "s9"), name=big,
+                        episodes=[Episode(season=1, episode=1, url="http://a/e1.mp4")])
+
+        def confirmation(run):
+            with mock.patch("gui.iptv_tab.QMessageBox.question",
+                            return_value=QMessageBox.No) as asked:
+                run()
+            return asked.call_args.args[2]
+
+        # (the whole-series box names the series twice: the title line, cut
+        # like every painted name, and the folder path, capped at 120)
+        for text in (confirmation(lambda: tab._download_season(series, 1)),
+                     confirmation(lambda: tab._on_download_requested(series))):
+            assert 1 <= text.count("N" * 200) <= 2 and text.count("N") <= limit + 120
+
+        # … and of the failure it says no stream URL: they carry the
+        # provider's credentials, and a connection error quotes the URL it
+        # could not reach (the account's password on the status line).
+        class Job:
+            def __init__(self, error_message="could not read http://u:pw@h:8080/live/u/p/1.ts?play"):
+                self.error_message = error_message
+
+        class Engine:
+            """raise: an exception quoting a full URL. message: a job that
+            carries one back. raise_path / message_path: the plain-HTTP
+            lane's text in `message` — raised, or handed back as the job's
+            reason (what the real engine does with a manifest it could not
+            read)."""
+
+            def __init__(self, how, message=""):
+                self.how, self.message = how, message
+
+            def add_stream_job(self, **kwargs):     # what an .m3u8 URL goes through
+                return self.add_job(**kwargs)
+
+            def add_job(self, **kwargs):
+                if self.how == "raise":
+                    raise RuntimeError(
+                        "HTTP 403 for http://user:secret@host:8080/series/u/p/7-1.mp4")
+                if self.how == "raise_path":
+                    raise RuntimeError("Failed to fetch manifest: " + self.message)
+                if self.how == "message_path":
+                    return Job("Failed to fetch manifest: " + self.message)
+                return Job()
+
+        def failed_line(movie):
+            tab._set_status("")
+            deadline = time.time() + 30
+            tab._on_download_requested(movie)
+            while "download(s) failed" not in tab._status_lbl.text() and time.time() < deadline:
+                _settle()
+                time.sleep(0.01)
+            return tab._status_lbl.text()
+
+        film = _movie_item("a::m9", "Film")
+        film.url = "http://h:8080/live/u/p/1.m3u8?token=abc"
+        for how in ("raise", "message"):
+            tab._dl_engine = Engine(how)
+            line = failed_line(film)
+            assert line.startswith("⬇ 1 download(s) failed: Film: "), how
+            assert len(line) < 200 and "<stream URL>" in line
+            assert not any(word in line for word in ("secret", "user:", "pw@", "u:pw", "p/7-1",
+                                                     "u/p", "/live", "token=abc")), line
+        # The plain-HTTP lane (no curl library) quotes the path WITHOUT its
+        # scheme, and whichever request failed: the manifest (the entry's
+        # own path), a redirect target, a rendition playlist in another
+        # folder — and as it sent it, so a path with a space or a non-ASCII
+        # character comes back re-quoted (measured on the library). No match
+        # against the entry's own path finds any but the first. From both
+        # sinks: an exception the engine raises, and the reason it hands back.
+        # … and the same lane's HTTP errors quote the URL WITH its scheme: the
+        # recorder's scheme rule alone stops at a parenthesis and cannot
+        # match a bracketed IPv6 host, so the tail of such a URL stayed.
+        quoted = [      # what the library says -> what the line may say of it
+            ("HTTPConnectionPool(host='h', port=8080): Max retries exceeded with "
+             "url: /live/u/p/1.m3u8?token=abc (Caused by ReadTimeoutError)",
+             "HTTPConnectionPool(host='h', port=8080): Max retries exceeded with "
+             "url: <stream URL> (Caused by ReadTimeoutError)"),
+            ("HTTPConnectionPool(host='h', port=8080): Max retries exceeded with "
+             "url: /token/abc/sign=XYZ/index.m3u8 (Caused by ReadTimeoutError)",
+             "HTTPConnectionPool(host='h', port=8080): Max retries exceeded with "
+             "url: <stream URL> (Caused by ReadTimeoutError)"),
+            ("HTTPConnectionPool(host='h', port=8080): Max retries exceeded with "
+             "url: /720.m3u8?token=XYZ (Caused by ReadTimeoutError)",
+             "HTTPConnectionPool(host='h', port=8080): Max retries exceeded with "
+             "url: <stream URL> (Caused by ReadTimeoutError)"),
+            ("HTTPConnectionPool(host='h', port=8080): Max retries exceeded with "
+             "url: /l%20ive/(x)/%C3%9C/u/p/1.m3u8?token=abc (Caused by ReadTimeoutError)",
+             "HTTPConnectionPool(host='h', port=8080): Max retries exceeded with "
+             "url: <stream URL> (Caused by ReadTimeoutError)"),
+            ("HTTPConnectionPool(host='h', port=8080): Max retries exceeded with "
+             "url: /live(x)cd/u/p/1.m3u8 (Caused by ReadTimeoutError)",
+             "HTTPConnectionPool(host='h', port=8080): Max retries exceeded with "
+             "url: <stream URL> (Caused by ReadTimeoutError)"),
+            ("403 Client Error: Forbidden for url: http://h:8080/live(x)/u/p/1.m3u8?token=abc",
+             "403 Client Error: Forbidden for url: <stream URL>"),
+            ("404 Client Error: Not Found for url: http://[2001:db8::1]/series/u/p/7-1.mp4?token=abc",
+             "404 Client Error: Not Found for url: <stream URL>"),
+        ]
+        secrets = ("/live", "l%20ive", "u/p", "token=abc", "token=XYZ", "sign=XYZ", "/720",
+                   "db8::1", "7-1.mp4")
+        for text, said in quoted:
+            for how in ("raise_path", "message_path"):
+                tab._dl_engine = Engine(how, text)
+                line = failed_line(film)
+                assert line == "⬇ 1 download(s) failed: Film: Failed to fetch manifest: " + said, \
+                    (how, line)
+                assert not any(word in line for word in secrets), line
+        # An entry the batch cannot even NAME (a corrupt season number) is
+        # one failed download — not a worker that dies in silence over a
+        # line that says "Queuing…" for good — and the line names it by the
+        # series it belongs to: never a nameless "…failed: : reason".
+        class Ok:
+            error_message = ""
+
+        class Queue:
+            def add_stream_job(self, **kwargs):
+                return Ok()
+
+            add_job = add_stream_job
+
+        broken = _Series(id=make_id("a", "series", "s7"), name="Show",
+                         episodes=[_Episode(season="one", episode=1, url="http://a/e1.mp4")])
+        tab._dl_engine = Queue()
+        tab._set_status("")
+        deadline = time.time() + 30
+        tab._download_batch(broken, list(broken.episodes))
+        while "download(s) failed" not in tab._status_lbl.text() and time.time() < deadline:
+            _settle()
+            time.sleep(0.01)
+        assert tab._status_lbl.text().startswith("⬇ 1 download(s) failed: Show: "), \
+            tab._status_lbl.text()
+        # … and a huge name is cut as everywhere else — on the line and in
+        # the log line of the raising branch.
+        tab._dl_engine = Engine("raise")
+        line = failed_line(_movie_item("a::m10", big))
+        assert line.startswith("⬇ 1 download(s) failed: N") and len(line) <= limit + 40
+        logged = [r.getMessage() for r in caplog.records if "VOD download failed" in r.getMessage()]
+        assert logged and all(len(m) < 400 for m in logged)
+
+        tab._on_player_error("E" * 2_000_000)
+        assert tab._status_lbl.text() == "Player error: " + "E" * limit
+        tab._player._show_error("E" * 2_000_000)
+        assert len(tab._player.error_lbl.text()) == limit
+
+        with mock.patch.object(tab_mod, "_initials", wraps=tab_mod._initials) as initials:
+            assert not tab_mod._placeholder_pixmap(big).isNull()
+        assert len(initials.call_args.args[0]) == limit
+
+        tab._player._on_recording_status("recording", big)
+        assert len(tab._player.record_status_lbl.text()) == limit
+        assert len(tab._player.record_status_lbl.toolTip()) <= limit + 20
+        tab._player.error_overlay.hide()
+    finally:
+        _close_tab(tab)
+
+
+def test_a_download_batch_survives_the_entries_it_cannot_read(tmp_path):
+    """(Narrow review of round 6.) Nothing about ONE entry may kill the
+    download batch's worker: a worker that dies leaves "Queuing N VOD
+    download(s)…" on the status line for good and never queues the entries
+    after it. A provider's playlist or a hand-edited cache can bring a URL
+    urllib cannot split (an unbalanced "["), a URL that is not a string at
+    all, and an episode whose season number is not a number. Each is ONE
+    failed download, named as well as it can be — and the good entry after
+    them is still queued."""
+    from urllib.parse import urlsplit
+    from iptv.models import Episode, Series
+
+    class Job:
+        def __init__(self, error_message=""):
+            self.error_message = error_message
+
+    class Silent(Exception):
+        """An exception whose text cannot be read."""
+
+        def __str__(self):
+            raise RuntimeError("no text")
+
+    class Engine:
+        """Shaped like the real one: an .m3u8 URL comes back as a job that
+        carries the reason its manifest could not be read; any other URL is
+        refused by raising. Both start by splitting the URL, as the engine's
+        own check does — on "http://[::1:8080/…" that raises."""
+
+        def __init__(self):
+            self.offered = []
+
+        def add_stream_job(self, url, **kwargs):
+            self.offered.append(url)
+            try:
+                urlsplit(url)
+            except ValueError as exc:
+                return Job(f"Failed to fetch manifest: {exc}")
+            return Job()
+
+        def add_job(self, url, **kwargs):
+            self.offered.append(url)
+            parts = urlsplit(url)                 # raises on a URL urllib cannot split
+            if parts.scheme not in ("http", "https") or not parts.netloc:
+                raise ValueError("Only public HTTP(S) URLs are accepted")
+            return Job()
+
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        lines = []
+        tab._signals.status.connect(lines.append)
+        show = Series(id=make_id("a", "series", "s10"), name="Show", episodes=[
+            Episode(season=1, episode=1, url="http://[::1:8080/live/u/p/1.m3u8"),
+            Episode(season=1, episode=2, url=123),
+            Episode(season=1, episode=3),                 # no URL at all
+            Episode(season="one", episode=4, url="http://a/e4.mp4"),
+            Episode(season=1, episode=5, url="http://a/e5.mp4"),
+        ])
+        tab._dl_engine = Engine()
+
+        def run(episodes):
+            tab._set_status("")
+            tab._download_batch(show, episodes)
+            deadline = time.time() + 15
+            while "download(s) failed" not in tab._status_lbl.text() and time.time() < deadline:
+                _settle()
+                time.sleep(0.01)
+            return tab._status_lbl.text()
+
+        line = run(list(show.episodes))
+        # The worker lived to the end: the summary of FOUR failures is on the
+        # line, naming the first as the batch names any episode …
+        assert line.startswith("⬇ 4 download(s) failed: Show S01E01: Failed to fetch manifest: "
+                               "Invalid IPv6 URL"), line
+        # … every entry that has a URL the batch can read reached the engine —
+        # the one whose URL it cannot split (which hands back the reason) and
+        # the good one. Not offered: the episode without a season number
+        # (it never gets that far), and those without a URL or with one that
+        # is not a string — the real engine would queue "123" and fail on it
+        # later; here each is one failed download that says so.
+        assert tab._dl_engine.offered == [
+            "http://[::1:8080/live/u/p/1.m3u8", "http://a/e5.mp4"], tab._dl_engine.offered
+        # … and the good one was queued: "Queuing" is no longer what the
+        # status says.
+        assert any(text.startswith("⬇ 1 download queued (") for text in lines), lines   # one: singular
+        # A URL that is not a string — or none at all — is one failed download
+        # that says so, named like any other (the episode's own title first,
+        # as `_episode_filename` does).
+        named = Episode(season=2, episode=1, url=123, title="Pilot")
+        assert run([named]) == "⬇ 1 download(s) failed: Pilot: no url", tab._status_lbl.text()
+        assert run([Episode(season=2, episode=2)]) == "⬇ 1 download(s) failed: Show: no url"
+        assert tab._dl_engine.offered == [
+            "http://[::1:8080/live/u/p/1.m3u8", "http://a/e5.mp4"], tab._dl_engine.offered
+        # … and an exception whose text cannot be read is said by its class
+        # name: it must not kill the worker inside the handler either.
+        boom = Series(id=make_id("a", "series", "s11"), name="Show", episodes=[
+            Episode(season=3, episode=1, url="http://a/boom"),
+            Episode(season=3, episode=2, url="http://a/s3e2.mp4"),
+        ])
+
+        def raising(url, **kwargs):
+            tab._dl_engine.offered.append(url)
+            if url.endswith("/boom"):
+                raise Silent()
+            return Job()
+
+        tab._dl_engine.add_job = raising
+        assert run(boom.episodes) == "⬇ 1 download(s) failed: Show S03E01: Silent", tab._status_lbl.text()
+        assert tab._dl_engine.offered[-2:] == ["http://a/boom", "http://a/s3e2.mp4"]
+    finally:
+        _close_tab(tab)
+
+
+def test_guide_time_helper_takes_any_junk_value():
+    """The helper sits between a provider's guide and the view. Production
+    stores ints only, but nothing types that path: every kind of junk answers
+    "--:--" and nothing raises (security review of the 10.0 hotfix). None is
+    not junk — ``time.localtime(None)`` is "now"."""
+    from gui.iptv_tab import _local_hhmm
+    for junk in ("yesterday", "", [], {}, float("nan"), float("inf"),
+                 -float("inf"), 10 ** 30, -(10 ** 30)):
+        assert _local_hhmm(junk) == "--:--", (junk, _local_hhmm(junk))
+    assert _local_hhmm(1700000000) not in ("", "--:--")   # an ordinary time still formats
+    t = int(time.time())                                 # None is "now" (allow the minute to turn)
+    assert _local_hhmm(None) in (_local_hhmm(t), _local_hhmm(t + 1))
+
+
+def test_the_tree_follows_the_source_list_on_every_publish(tmp_path):
+    """(Review of the 10.0 hotfix.) The tree shows WHICH sources exist, in
+    which order — not only their content. With the unchanged-content skip
+    keyed per source alone, a source that was disabled, deleted, reordered or
+    renamed stayed in the tree under its old name and place (or stayed
+    missing) as long as nobody's content changed."""
+    from iptv.manager import _playlist_signature
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        a, b = tab._manager.sources
+        tab._current_source_id = "a"
+        pl = tab._manager.playlist_for("a")
+        pl.signature = _playlist_signature(pl)
+        tab._on_load_done(True, pl)                 # the tree as the sweep leaves it
+
+        def tops():                             # "Name (12)" when loaded, "Name  (loading…)" when not
+            return [tab._tree.topLevelItem(i).text(0).split(" (")[0].rstrip()
+                    for i in range(tab._tree.topLevelItemCount())]
+
+        assert tops() == ["Provider A", "Provider B"]
+        shown = []                                  # every (re-)build of the grid
+        show_section = tab._show_section
+        tab._show_section = lambda *args, **kw: (shown.append(1), show_section(*args, **kw))
+
+        tab._manager.sources = [a]                  # B deleted while A is on show …
+        tab._on_load_done(True, pl)                 # … and A's content did not change
+        assert tops() == ["Provider A"]
+        assert shown == []                          # the tree follows; the grid, showing these very
+        tab._show_section = show_section            # objects, is left alone (no freeze, no scroll jump)
+        tab._manager.sources = [b, a]               # B is back, on top
+        tab._on_load_done(True, pl)
+        assert tops() == ["Provider B", "Provider A"]
+        b.enabled = False                           # disabled
+        tab._on_load_done(True, pl)
+        assert tops() == ["Provider A"]
+        b.enabled = True                            # … and re-enabled: no stale record hides it
+        tab._on_load_done(True, pl)
+        assert tops() == ["Provider B", "Provider A"]
+        b.name = "Renamed B"                        # renamed while another source is on show
+        tab._on_load_done(True, pl)
+        assert tops() == ["Renamed B", "Provider A"]
+        tab._manager.sources = [a, b]               # moved down again
+        tab._on_load_done(True, pl)
+        assert tops() == ["Provider A", "Renamed B"]
+    finally:
+        _close_tab(tab)
+
+
+def test_settings_reload_brings_the_tree_and_the_pane_in_line_at_once(tmp_path):
+    """(Review of the 10.0 hotfix.) Two consequences of the same skip: the
+    tree kept a deleted or reordered source until some source's content
+    happened to change, and the pane went on showing the deleted source it
+    was on until the first NETWORK refresh of the others had finished —
+    minutes with a dead provider. Now both follow the reload at once: the
+    tree from the new list, the pane from the copy that is already loaded.
+    And nothing serves the removed source afterwards — not a typed search,
+    not the manager's "current" playlist (follow-up reviews)."""
+    from config import DeeptorrentConfig, IPTVSourceConfig
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        tab._refresh = lambda: None             # the sweep itself is not what is under test
+        tab._current_source_id = "b"
+        pl_b = tab._manager.playlist_for("b")
+        tab._on_load_done(True, pl_b)
+        _settle()
+        assert tab._current_items and all(
+            any(i is c for c in pl_b.channels) for i in tab._current_items)
+
+        def tops():                             # "Name (12)" when loaded, "Name  (loading…)" when not
+            return [tab._tree.topLevelItem(i).text(0).split(" (")[0].rstrip()
+                    for i in range(tab._tree.topLevelItemCount())]
+
+        def reload(*sources):
+            cfg = DeeptorrentConfig()
+            cfg.iptv.cache_dir = str(tmp_path)
+            cfg.iptv.sources = list(sources)
+            tab.reload_config(cfg)
+
+        a = IPTVSourceConfig(id="a", name="Provider A", kind="m3u_url", url="http://a/p.m3u")
+        b = IPTVSourceConfig(id="b", name="Provider B", kind="m3u_url", url="http://b/p.m3u")
+        reload(b, a)                             # reordered
+        assert tops() == ["Provider B", "Provider A"]
+        tab._current_category = "Sport"          # B's category and year are on show
+        tab._current_year = "2021"
+        tab._scope_key = ("b", SECTION_LIVE, "Sport")
+        tab._scope_label = "Sport"
+        seq = tab._search_seq
+        tab._detail._current = pl_b.channels[0]  # the info view is on one of B's entries
+        tab._detail.show()
+        assert tab._detail.isVisible()
+        queries = []
+        tab._manager.search_async = lambda q, cb: (queries.append(q), cb(tab._manager.search(q)))
+        tab._search.setText("chan")
+        tab._search_timer.stop()               # the box is driven by hand
+        tab._on_search("chan")                 # … and the results of the box's query are on show
+        assert tab._results_shown and queries == ["chan"]
+        reload(a)                                # B deleted while it is on show
+        assert tops() == ["Provider A"]
+        # A is left and already loaded: it takes the pane at once — not
+        # through B's filters, and not after some network refresh.
+        pl_a = tab._manager.playlist_for("a")
+        assert tab._current_source_id == "a"
+        assert tab._current_items and all(
+            any(i is c for c in pl_a.channels) for i in tab._current_items)
+        assert (tab._current_category, tab._current_year, tab._scope_key,
+                tab._scope_label) == ("", "", None, "")
+        assert tab._manager.current_playlist() is pl_a
+        assert tab._search_seq > seq             # a search still running for B is spent
+        assert tab._detail.isHidden()            # and its entry is no longer one click from Play
+        assert tab._manager.playlist_for("b") is None   # nothing serves B: not search, not the guide refresh
+        assert queries == ["chan", "chan"]     # the query in the box is run on what takes the pane …
+        assert tab._results_shown              # … its results are what is on show again
+
+        # B's load was still in flight when it was deleted: its late publish
+        # must not take the pane back.
+        tab._on_load_done(True, pl_b)
+        assert tab._current_source_id == "a"
+        assert tab._current_items and all(
+            any(i is c for c in pl_a.channels) for i in tab._current_items)
+        assert tops() == ["Provider A"]
+
+        # The removed source is not the one on show: the user looked at one
+        # of B's entries, moved the dropdown on to A, and THEN B was
+        # deleted. The view used to stay — one click from Play, Download and
+        # Identify (follow-up review of the 10.0 hotfix).
+        def view_on_b():
+            reload(b, a)
+            tab._detail._current = pl_b.channels[0]
+            tab._detail.show()
+            assert tab._current_source_id == "a" and tab._detail.isVisible()
+
+        view_on_b()
+        reload(a)
+        assert tab._detail.isHidden()
+        # … and with this tab not the one on show (the agent removed B while
+        # the user sat on the Agent tab): isVisible() is false under a hidden
+        # tab, and the view came back on return.
+        view_on_b()
+        tab.hide()
+        reload(a)
+        tab.show()
+        _settle()
+        assert tab._detail.isHidden()
+        # … and folded away for fullscreen: it must not come back on exit.
+        view_on_b()
+        tab._detail.hide()
+        tab._detail_was_visible = True          # what fullscreen-on leaves behind
+        reload(a)
+        assert tab._detail.isHidden() and tab._detail_was_visible is False
+        assert tab._results_shown and queries == ["chan", "chan"]   # none of this ran the box's query
+
+        seq = tab._search_seq
+        reload()                                 # the last source is gone too
+        assert tops() == [] and tab._current_source_id == ""
+        assert list(tab._current_items) == []
+        assert tab._manager.current_playlist() is None
+        assert tab._search_seq > seq             # nothing takes the pane: a running search is spent all the same
+        # … and a late publish of that source takes nothing back.
+        tab._on_load_done(True, pl_b)
+        assert tops() == [] and tab._current_source_id == ""
+        assert list(tab._current_items) == []
+        tab._on_search("")                       # the box is cleared: nothing of a removed source comes back
+        assert list(tab._current_items) == []
+        # … and not through a typed query either: the search used to run on
+        # the removed source's playlist and list its entries, playable.
+        asked = []
+        tab._manager.search_async = lambda q, cb: (asked.append(q), cb(tab._manager.search(q)))
+        tab._on_search("chan")
+        assert asked == ["chan"] and list(tab._current_items) == []
+
+        # No source was left, so there was nothing to run the box's query on.
+        # The first source that is back and loaded runs it — it used to stay
+        # in the box over an unfiltered pane for good.
+        reload(a)
+        tab._manager._playlists["a"] = pl_a      # A is back and loaded …
+        tab._on_load_done(True, pl_a)           # … and says so
+        assert asked == ["chan", "chan"] and tab._results_shown
+        assert tab._current_items and all(
+            any(i is c for c in pl_a.channels) for i in tab._current_items)
+    finally:
+        _close_tab(tab)
+
+
+def test_provider_text_is_never_read_as_markup(tmp_path):
+    """(Found while VERIFYING the 10.0 hotfix — measured, not reported by a
+    review.) QLabel guesses per text whether it is markup. A channel or film
+    named like ``<img src='file:///…'>`` made the tab display that local
+    image, and a ``font-size:400pt`` span asked for a 1599x608 label — in
+    the info view's title, the strip over the video, the status line. (No
+    request leaves the machine for an ``http`` image — measured against a
+    local server.) Every label of the Play tab is plain text now, and the
+    sinks Qt reads as markup with no plain switch — the strip's hover
+    tooltip, an Identify candidate's tooltip, the download confirmations —
+    hand a markup-looking string over as markup that shows it exactly as it
+    is."""
+    from PySide6.QtGui import Qt, QTextDocument
+    from PySide6.QtWidgets import QLabel, QMessageBox
+    from gui import iptv_tab as tab_mod
+    from iptv.models import Episode, Series
+    _qt_app()
+
+    def shown(markup):                       # what Qt renders from a markup string
+        doc = QTextDocument()                # (the constructor takes PLAIN text)
+        doc.setHtml(markup)
+        return doc.toPlainText()
+
+    name = "<img src='file:///C:/Windows/Web/Wallpaper/Windows/img0.jpg' width='40'>"
+    span = "<span style='font-size:400pt'>big</span>"
+    assert Qt.mightBeRichText(name) and Qt.mightBeRichText(span)   # Qt's guess
+    assert QLabel(span).sizeHint().height() > 300                   # what a guessing label wants
+    assert tab_mod._PlainLabel(span).sizeHint().height() < 40       # what the tab builds wants
+
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        # (the picture slot is a QLabel subclass that only ever shows pixmaps)
+        labels = [la for la in tab.findChildren(QLabel)
+                  if not isinstance(la, tab_mod._SparePicture)]
+        assert len(labels) >= 20
+        assert all(isinstance(la, tab_mod._PlainLabel) and la.textFormat() == Qt.PlainText
+                   for la in labels)
+        tab._detail.title.setText(span)
+        assert tab._detail.title.sizeHint().height() < 100
+        tab._player._set_now_playing(span, "", name)
+        assert tab._player.np_title_lbl.sizeHint().height() < 100
+        tip = tab._player.np_title_lbl.toolTip()
+        assert "<img" not in tip and shown(tip) == name
+        # A string that does not look like markup reaches the tooltip as it is.
+        tab._player._set_now_playing("The Batman", "", "C:\\movies\\batman.mkv")
+        assert tab._player.np_title_lbl.toolTip() == "C:\\movies\\batman.mkv"
+
+        series = Series(id=make_id("a", "series", "s1"), name=name,
+                        episodes=[Episode(season=1, episode=1, url="http://a/e1.mp4")])
+
+        def confirmation(run):
+            with mock.patch("gui.iptv_tab.QMessageBox.question",
+                            return_value=QMessageBox.No) as asked:
+                run()
+            return asked.call_args.args[2]
+
+        season = confirmation(lambda: tab._download_season(series, 1))
+        whole = confirmation(lambda: tab._on_download_requested(series))
+        # The season box carries the name on its FIRST line — the one place
+        # Qt's guess looks for a tag — so it must go over as escaped markup.
+        assert Qt.mightBeRichText(season) and "<img" not in season
+        for text in (season, whole):
+            # What the box shows, by Qt's own rule: markup when it looks like it.
+            assert name in (shown(text) if Qt.mightBeRichText(text) else text)
+        # The recorder's line can carry the stream's name — its tooltip is
+        # the one tooltip of the module that is fed a variable text.
+        tab._player._on_recording_status("recording", f"{name} Recording")
+        assert tab._player.record_status_lbl.text() == f"{name} Recording"   # the label is plain text
+        tip = tab._player.record_status_lbl.toolTip()
+        assert "<img" not in tip and shown(tip) == f"{name} Recording"
+        # … and no tooltip in this tab holds markup that did not come out of
+        # _plain_markup: a string Qt reads as markup is the escaped kind.
+        from PySide6.QtWidgets import QWidget
+        raw = [w.objectName() or type(w).__name__ for w in tab.findChildren(QWidget)
+               if Qt.mightBeRichText(w.toolTip()) and not w.toolTip().startswith("<qt>")]
+        assert raw == []
+    finally:
+        _close_tab(tab)
+
+    panel = _detail_panel()
+    movie = _movie_item()
+    panel.show_item(movie)
+    panel._identify_for = id(movie)
+    panel._on_identify_results([{"code": "x", "title_cn": "", "title": name,
+                                 "duration": 0, "poster": ""}])
+    tip = panel._identify_results.item(0).toolTip()
+    assert "<img" not in tip and shown(tip) == name
+
+
+def test_a_source_removed_mid_load_still_ends_the_loading_state(tmp_path):
+    """(Review of the 10.0 hotfix.) A source disabled or deleted while its
+    load was in flight must not take the pane back — but its publish may be
+    the LAST one that was loading. Skipping it whole left the tab in its
+    loading state, the progress bar turning, until some later sweep."""
+    from config import DeeptorrentConfig, IPTVSourceConfig
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        tab._refresh = lambda: None             # the sweep itself is not what is under test
+        tab._current_source_id = "a"
+        pl_a = tab._manager.playlist_for("a")
+        pl_b = tab._manager.playlist_for("b")
+        tab._on_load_done(True, pl_a)
+        _settle()
+        assert tab._current_items and all(
+            any(i is c for c in pl_a.channels) for i in tab._current_items)
+
+        def reload(*sources):
+            cfg = DeeptorrentConfig()
+            cfg.iptv.cache_dir = str(tmp_path)
+            cfg.iptv.sources = list(sources)
+            tab.reload_config(cfg)
+
+        def sweep(landed):
+            """A sweep in flight; these sources have landed so far."""
+            tab._manager.loaded_source_ids = lambda: list(landed)
+            tab._sources_loading = True
+            tab._progress.show()
+
+        a = IPTVSourceConfig(id="a", name="Provider A", kind="m3u_url", url="http://a/p.m3u")
+        b_off = IPTVSourceConfig(id="b", name="Provider B", kind="m3u_url", url="http://b/p.m3u",
+                                 enabled=False)
+        c = IPTVSourceConfig(id="c", name="Provider C", kind="m3u_url", url="http://c/p.m3u")
+
+        sweep(["a"])                            # B and C are still loading
+        reload(a, c)                            # B deleted while it was in flight
+        tab._on_load_done(True, pl_b)           # its late publish
+        assert tab._status_lbl.text() == "1 source(s) still loading…"
+        assert tab._sources_loading is True and not tab._progress.isHidden()
+        assert tab._current_source_id == "a"
+        assert all(any(i is ch for ch in pl_a.channels) for i in tab._current_items)
+        sweep(["a", "c"])
+        tab._on_load_done(False, Playlist(source_id="c"))   # the last one lands, empty
+        assert tab._sources_loading is False and tab._progress.isHidden()
+        assert tab._status_lbl.text().startswith("Loaded 1 entries from 2 source(s)")
+
+        sweep([])                               # everything still loading, the bar is up
+        reload(b_off)                           # A deleted and B switched off meanwhile
+        tab._on_load_done(True, pl_b)           # disabled while it was in flight
+        assert tab._sources_loading is False and tab._progress.isHidden()
+        assert tab._status_lbl.text() == "No source configured. Open Settings → IPTV to add one."
+        assert tab._current_source_id == "" and list(tab._current_items) == []
+        assert tab._tree.topLevelItemCount() == 0
+    finally:
+        _close_tab(tab)
+
+
+def test_a_load_that_raises_ends_the_loading_state_and_says_so(tmp_path):
+    """(Follow-up reviews of the 10.0 hotfix.) A load can raise before
+    anything is installed — the cache read, a decode. The sweep caught it
+    and published a bare empty playlist that was installed nowhere, so the
+    tab counted that source as "still loading" until the next sweep — the
+    bar turning — and the line called it "genuinely empty". The empty copy
+    is installed now, and it says that the load failed. And a refresh that
+    raises AFTER a copy was installed — the cache phase of the sweep has
+    just put it there — leaves it what is served, saying that the refresh
+    failed (the line read "Loaded N entries", with no word of it)."""
+    from gui.iptv_tab import _source_empty_message
+    from iptv.manager import IPTVManager
+    from iptv.models import PlaylistSource
+    (tmp_path / "a.m3u").write_text("#EXTM3U\n#EXTINF:-1,Chan A\nhttp://a/1.ts\n",
+                                    encoding="utf-8")
+    mgr = IPTVManager(sources=[
+        PlaylistSource(id="a", name="A", kind="m3u_file", url=str(tmp_path / "a.m3u")),
+        PlaylistSource(id="b", name="B", kind="xtream", url="http://x:8080",
+                       username="u", password="p")],
+        data_dir=str(tmp_path / "cache"))
+    real_load = mgr.cache.load_playlist
+
+    def broken(source_id, *args, **kwargs):
+        if source_id == "b":
+            raise RuntimeError("could not read http://user:secret@x/cache")   # never for the status line
+        return real_load(source_id, *args, **kwargs)
+
+    published = []
+    try:
+        with mock.patch.object(mgr.cache, "load_playlist", side_effect=broken):
+            with mock.patch.object(mgr.epg, "update_async"):
+                thread = mgr.load_all_async(None, lambda ok, pl: published.append((ok, pl)))
+                thread.join(timeout=60)
+        assert not thread.is_alive()
+        assert {pl.source_id for _, pl in published} == {"a", "b"}
+        failed = [pl for ok, pl in published if pl.source_id == "b"][-1]
+        assert all(ok is False for ok, pl in published if pl.source_id == "b")
+        assert failed.total == 0 and failed.load_error == "RuntimeError"
+        assert mgr.playlist_for("b") is failed          # installed: the loading state ends with it
+        assert set(mgr.loaded_source_ids()) == {"a", "b"}
+        assert [pl.total for ok, pl in published if pl.source_id == "a"][-1] == 1
+        # … and the line the user reads names a failed load, not an empty source.
+        message = _source_empty_message(mgr.sources[1], failed)
+        assert "could not be loaded" in message and "genuinely empty" not in message
+        assert "secret" not in message and "user:" not in message   # the type only, never the message
+
+        # … and the refresh that raises after the cache copy was installed:
+        # the list grew, so this sweep saves — and the save fails.
+        mgr.set_sources([mgr.sources[0]])
+        (tmp_path / "a.m3u").write_text(
+            "#EXTM3U\n#EXTINF:-1,Chan A\nhttp://a/1.ts\n#EXTINF:-1,Chan B\nhttp://a/2.ts\n",
+            encoding="utf-8")
+        first = mgr.playlist_for("a")
+        published.clear()
+        with mock.patch.object(mgr.cache, "save_playlist", side_effect=OSError("disk full")):
+            with mock.patch.object(mgr.epg, "update_async"):
+                thread = mgr.load_all_async(None, lambda ok, pl: published.append((ok, pl)))
+                thread.join(timeout=60)
+        assert not thread.is_alive()
+        assert [(ok, pl is first) for ok, pl in published] == [(True, True), (False, True)]
+        assert first.stale is True and first.total == 1    # what was loaded stays, and says so
+        # … and the line at the end of that sweep says so too.
+        tab = _iptv_tab_with_two_sources(tmp_path)
+        try:
+            tab._refresh = lambda: None
+            tab._manager._playlists["a"] = first
+            tab._on_load_done(False, first)
+            assert "refresh failed for Provider A" in tab._status_lbl.text()
+        finally:
+            _close_tab(tab)
+    finally:
+        mgr.shutdown()
+
+
+def test_a_partial_load_is_saved_only_when_it_keeps_every_cached_entry(tmp_path):
+    """(Follow-up reviews of the 10.0 hotfix.) The cache was compared by
+    TOTAL: a partial load that had lost one list was saved as soon as
+    another had grown by as much — and the cache, the only copy still
+    holding the lost list, was cut down to it. Episodes were not compared at
+    all: a series renamed on the server came back with none and lost its
+    cached ones. "Loses nothing" means now: every entry and every episode
+    the CACHE holds is still there."""
+    from iptv import xtream
+    from iptv.manager import (IPTVManager, _entry_ids, _keeps_everything,
+                              _playlist_from_cache)
+    from iptv.models import Channel, Episode, PlaylistSource, Series
+    mgr = IPTVManager(sources=[PlaylistSource(id="s1", name="x", kind="xtream",
+                                              url="http://x:8080", username="u", password="p")],
+                      data_dir=str(tmp_path))
+
+    def chan(number):
+        return Channel(id=make_id("s1", "live", str(number)), name=f"Chan {number}",
+                       url=f"http://x:8080/live/u/p/{number}.ts", section=SECTION_LIVE)
+
+    def show(name, episodes):
+        return Series(id=make_id("s1", "series", "7"), name=name,
+                      episodes=[Episode(season=1, episode=e,
+                                        url=f"http://x:8080/series/u/p/7-{e}.mp4")
+                                for e in episodes])
+
+    def playlist(numbers, series, error=None):
+        pl = xtream.XtreamPlaylist(source_id="s1", error=error)
+        pl.channels = [chan(n) for n in numbers]
+        if isinstance(series, (list, tuple)):
+            pl.series = list(series)
+        else:
+            pl.series = [series] if series is not None else []
+        return pl
+
+    unreachable = xtream.XtreamLoadError(xtream.XtreamErrorKind.UNREACHABLE,
+                                         "The Xtream provider could not be reached.")
+
+    def held():
+        """What the cache holds: the channel names, and the episodes per series."""
+        copy = _playlist_from_cache("s1", mgr.cache.load_playlist("s1"))
+        return ([c.name for c in copy.channels], {s.name: len(s.episodes) for s in copy.series})
+
+    def sweep(answer):
+        """One refresh the way a sweep runs it — the cache is read, then the
+        loader answers. -> how many times the cache was written."""
+        with mock.patch.object(mgr.cache, "save_playlist", wraps=mgr.cache.save_playlist) as save:
+            with mock.patch.object(xtream, "load_playlist", return_value=answer):
+                with mock.patch.object(mgr.epg, "update_async"):
+                    mgr._load_one(mgr.sources[0], None, None, True)
+        return save.call_count
+
+    full = ["Chan 1", "Chan 2", "Chan 3", "Chan 4", "Chan 5"]
+    try:
+        assert sweep(playlist([1, 2, 3, 4, 5], show("Show A", [1, 2]))) == 1
+        assert held() == (full, {"Show A": 2})
+
+        # A failed list request: channels 3–5 are out. Not saved.
+        assert sweep(playlist([1, 2], show("Show A", [1, 2]), unreachable)) == 0
+        # Later, the same failure — and three NEW channels: the total is the
+        # cached one again. The old rule looked at that total, saw nothing
+        # lost, and cut the cache down to this.
+        assert sweep(playlist([1, 2, 6, 7, 8], show("Show A", [1, 2]), unreachable)) == 0
+        assert held() == (full, {"Show A": 2})
+
+        # The series was renamed on the server and its episodes request fails
+        # in the same refresh: it comes back with NONE (the carry-over needs
+        # the same name) — its cached episodes used to go with it.
+        assert sweep(playlist([1, 2, 3, 4, 5], show("Renamed", []), unreachable)) == 0
+        assert held() == (full, {"Show A": 2})
+
+        # The series list request failed outright: no series at all.
+        assert sweep(playlist([1, 2, 3, 4, 5], None, unreachable)) == 0
+        assert held() == (full, {"Show A": 2})
+
+        # What holds everything the cache holds only ADDS to it — saved, even
+        # though the loaded copy (the "Renamed" answer) has nothing of this.
+        assert sweep(playlist([1, 2, 3, 4, 5, 10], show("Show A", [1, 2, 3]),
+                              unreachable)) == 1
+        assert held() == (full + ["Chan 10"], {"Show A": 3})
+
+        # A series the cache holds WITHOUT episodes, and the series list
+        # comes back without it — one channel MORE, so the total is the same
+        # and the count says nothing: nothing is missing among the episodes,
+        # the entry itself is.
+        both = [show("Show A", [1, 2, 3]),
+                Series(id=make_id("s1", "series", "8"), name="Show B", episodes=[])]
+        assert sweep(playlist([1, 2, 3, 4, 5, 10], both, unreachable)) == 1
+        assert held() == (full + ["Chan 10"], {"Show A": 3, "Show B": 0})
+        assert sweep(playlist([1, 2, 3, 4, 5, 10, 11], show("Show A", [1, 2, 3]),
+                              unreachable)) == 0
+        assert held() == (full + ["Chan 10"], {"Show A": 3, "Show B": 0})
+
+        # The user turns this source's Content setting to VOD: the entries
+        # it had as channels come back as films — the same ids in another
+        # section. That is not a loss, and an answer that holds everything
+        # only adds. (Compared section by section, nothing was saved again
+        # for a source with one request that keeps failing.)
+        mgr.sources[0].content_type = "vod"
+        assert sweep(playlist([1, 2, 3, 4, 5, 10, 11], both, unreachable)) == 1
+        copy = _playlist_from_cache("s1", mgr.cache.load_playlist("s1"))
+        assert [m.name for m in copy.movies] == [f"Chan {n}" for n in (1, 2, 3, 4, 5, 10, 11)]
+        assert copy.channels == [] and held() == ([], {"Show A": 3, "Show B": 0})
+
+        # The rule reads the ids from the stored payload, building nothing:
+        # what it reads must be exactly what the copy the cache phase builds
+        # holds — here films, series with and without episodes.
+        built = _playlist_from_cache("s1", mgr.cache.load_playlist("s1"))
+        assert mgr._cache_ids("s1") == _entry_ids(built)
+        assert _keeps_everything(mgr._cache_ids("s1"), _entry_ids(built))
+    finally:
+        mgr.shutdown()
+
+
+def test_a_partial_load_that_lost_a_loaded_entry_is_not_saved_on_a_bare_refresh(tmp_path):
+    """(Follow-up reviews of the 10.0 hotfix.) The same rule where no cache
+    copy is read at the START (a single-source refresh): the recorded entry
+    count comes first, then the CACHE is read and compared by id — the
+    loaded copy alone did not do: it may be a partial one that has lost the
+    very entries the cache still has — and the loaded copy is compared by
+    id too. A partial answer with as many entries as before, one of them
+    new in place of one that is gone, is still a partial answer that lost
+    something. Episodes count as well."""
+    import sqlite3
+    from iptv import xtream
+    from iptv.manager import IPTVManager, _playlist_from_cache
+    from iptv.models import Channel, Episode, PlaylistSource, Series
+    mgr = IPTVManager(sources=[PlaylistSource(id="s2", name="y", kind="xtream",
+                                              url="http://y:8080", username="u", password="p")],
+                      data_dir=str(tmp_path))
+
+    def chan(number):
+        return Channel(id=make_id("s2", "live", str(number)), name=f"Chan {number}",
+                       url=f"http://y:8080/live/u/p/{number}.ts", section=SECTION_LIVE)
+
+    def show(name, episodes):
+        return Series(id=make_id("s2", "series", "7"), name=name,
+                      episodes=[Episode(season=1, episode=e,
+                                        url=f"http://y:8080/series/u/p/7-{e}.mp4")
+                                for e in episodes])
+
+    def playlist(numbers, series, error=None):
+        pl = xtream.XtreamPlaylist(source_id="s2", error=error)
+        pl.channels = [chan(n) for n in numbers]
+        pl.series = [series]
+        return pl
+
+    unreachable = xtream.XtreamLoadError(xtream.XtreamErrorKind.UNREACHABLE,
+                                         "The Xtream provider could not be reached.")
+
+    def bare_refresh(pl):
+        with mock.patch.object(xtream, "load_playlist", return_value=pl):
+            with mock.patch.object(mgr.epg, "update_async"):
+                with mock.patch.object(mgr.cache, "save_playlist",
+                                       wraps=mgr.cache.save_playlist) as save:
+                    mgr._refresh_source_inner(mgr.sources[0], None, None, True)
+        return save.call_count
+
+    try:
+        assert bare_refresh(playlist([1, 2, 3, 4], show("Show A", [1, 2]))) == 1
+        # Smaller than what was recorded for the cache — twice, the second
+        # time with everything the LOADED copy holds: the holes are in the
+        # loaded copy too, so only the cache has something to say.
+        assert bare_refresh(playlist([1], show("Show A", [1, 2]), unreachable)) == 0
+        assert bare_refresh(playlist([1, 2], show("Show A", [1, 2]), unreachable)) == 0
+        # The cache cannot be read right now (a locked database): the
+        # recorded entry count is what stands between it and the holes.
+        with mock.patch.object(mgr.cache, "load_playlist",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            assert bare_refresh(playlist([1, 2, 5], show("Show A", [1, 2]), unreachable)) == 0
+        # … and read: the loaded copy is a partial one itself (1–2, never
+        # saved), the answer keeps all of it and is not smaller than the
+        # recorded count — but the cache holds channels 3 and 4 and the
+        # answer does not. Compared with the loaded copy alone this was
+        # saved, and the cache was cut down to it (follow-up review of the
+        # 10.0 hotfix).
+        assert bare_refresh(playlist([1, 2, 5, 6], show("Show A", [1, 2]), unreachable)) == 0
+        copy = _playlist_from_cache("s2", mgr.cache.load_playlist("s2"))
+        assert sorted(c.name for c in copy.channels) == [f"Chan {n}" for n in (1, 2, 3, 4)]
+        # The healthy list again — what the cache holds already: nothing to
+        # save, but it is the loaded copy once more.
+        assert bare_refresh(playlist([1, 2, 3, 4], show("Show A", [1, 2]))) == 0
+        # No cache copy can be read (a locked database) and the answer is not
+        # smaller than the recorded count: what the LOADED copy holds is the
+        # last guard — channels 3 and 4 are in it and not in the answer.
+        with mock.patch.object(mgr.cache, "load_playlist",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            assert bare_refresh(playlist([1, 2, 5, 6], show("Show A", [1, 2]), unreachable)) == 0
+        # One entry MORE than recorded — and channel 4, which is loaded, is gone.
+        assert bare_refresh(playlist([1, 2, 3, 5, 6], show("Show A", [1, 2]), unreachable)) == 0
+        # Every entry is there; the series came back renamed and empty.
+        assert bare_refresh(playlist([1, 2, 3, 5, 6], show("Renamed", []), unreachable)) == 0
+        # Channel 4, which the cache holds, is not in this one: not saved.
+        assert bare_refresh(playlist([1, 2, 3, 5, 6], show("Show A", [1, 2, 3]), unreachable)) == 0
+        # What holds everything the cache holds only adds — saved.
+        assert bare_refresh(playlist([1, 2, 3, 4, 5, 6], show("Show A", [1, 2, 3]), unreachable)) == 1
+    finally:
+        mgr.shutdown()
+
+
+def test_info_view_a_dead_still_is_never_requested_again():
+    """(Follow-up reviews of the 10.0 hotfix.) A still that is known dead
+    must not be asked for again — the lookup's answer used to bring it back:
+    when every picture had failed, the dead still became "the picture" once
+    more ("Loading artwork…" until the host refused again); when the logo had
+    taken the poster's place, the dead still went into its own slot."""
+    from gui.iptv_tab import tr
+
+    def panel_showing(poster, still, logo):
+        panel = _detail_panel()
+        movie = _movie_item()
+        movie.poster, movie.backdrop, movie.logo = poster, still, logo
+        panel.show_item(movie)
+        panel._on_artwork_gone(poster)          # the still becomes the picture …
+        panel._on_artwork_gone(still)           # … and it is dead as well
+        panel._manager.fetch_artwork.reset_mock()
+        return panel
+
+    # The whole image host is down: the logo failed too.
+    panel = panel_showing("http://img/poster.jpg", "http://img/still.jpg", "http://img/logo.png")
+    try:
+        panel._on_artwork_gone("http://img/logo.png")
+        panel._manager.fetch_artwork.reset_mock()
+        panel._manager.resolve_metadata.call_args.args[3](
+            panel._expected_meta_key, {"synopsis": "A film.", "backdrop": "http://img/still.jpg"})
+        assert panel._manager.fetch_artwork.call_args_list == []
+        assert panel.backdrop.text() == tr('No artwork available')
+        assert panel.synopsis.text() == "A film."                  # the answer itself still lands
+    finally:
+        _close_panel(panel)
+
+    # The logo took the poster's place; the dead still is not tried in its slot.
+    panel = panel_showing("http://img/poster.jpg", "http://img/still.jpg", "http://img/logo.png")
+    try:
+        assert panel._expected_artwork_url == "http://img/logo.png"
+        panel._manager.resolve_metadata.call_args.args[3](
+            panel._expected_meta_key, {"synopsis": "A film.", "backdrop": "http://img/still.jpg"})
+        assert panel._manager.fetch_artwork.call_args_list == []
+        assert panel._expected_artwork_url == "http://img/logo.png"
+        assert not panel.still.isVisibleTo(panel)
+    finally:
+        _close_panel(panel)
+
+
+def test_the_retry_log_line_names_a_huge_item_briefly(tmp_path, caplog):
+    """(Security review of the 10.0 hotfix.) The auto-retry log line carried
+    the item's full name — up to five lines of many megabytes in the log per
+    Play click."""
+    import logging
+    from gui import iptv_tab as tab_mod
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        player = tab._player
+        player._current_item = Channel(id="a::live::big", name="N" * 2_000_000,
+                                       url="http://a/big.ts", section=SECTION_LIVE)
+        player._backend = object()               # a backend is there
+        player._playback_generation = 3
+        player._attempt_id = 3
+        player._retry_count = 0
+        player._retry_scheduled_for = None
+        with mock.patch.object(tab_mod, "QTimer"):     # the retry itself is not what is under test
+            with caplog.at_level(logging.INFO, logger="gui.iptv_tab"):
+                assert player._schedule_retry(3, 3, "backend error", 5.0, "The stream could not be opened.")
+        player._backend = None
+        player._retry_scheduled_for = None
+        player._error_retry_pending = False
+        lines = [r.getMessage() for r in caplog.records if "Auto-retry" in r.getMessage()]
+        assert len(lines) == 1
+        assert lines[0].startswith("Auto-retry on backend error 1/") and len(lines[0]) < 300
+    finally:
+        _close_tab(tab)
+
+
+def test_an_unchanged_publish_of_the_same_objects_leaves_the_grid_alone(tmp_path):
+    """(Review of the 10.0 hotfix.) What a sweep publishes for an
+    already-loaded source whose content did not change — twice per sweep:
+    the loaded copy from the cache phase, then the identical fresh copy —
+    must not rebuild the grid: no new generation under it, no lost scroll
+    place, no search started."""
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        tab._refresh = lambda: None
+        pl = tab._manager.playlist_for("a")
+        pl.signature = "content-a"
+        tab._on_load_done(True, pl)
+        _settle()
+        assert tab._shown_playlist is pl
+        seq, items = tab._search_seq, list(tab._current_items)
+        assert items
+        rebuilt = []
+        real_rebuild = tab._rebuild_sidebar
+        tab._rebuild_sidebar = lambda *a, **k: (rebuilt.append(1), real_rebuild(*a, **k))
+        for _ in range(2):                       # the cache phase, then the identical fresh copy
+            tab._on_load_done(True, pl)
+        assert rebuilt == []                     # not even the tree
+        assert tab._search_seq == seq
+        assert len(tab._current_items) == len(items) and all(
+            a is b for a, b in zip(items, tab._current_items))
+    finally:
+        _close_tab(tab)
+
+
+def test_nothing_serves_a_source_that_is_gone(tmp_path):
+    """(Follow-up reviews of the 10.0 hotfix.) A removed or switched-off
+    source kept its loaded copy: the search box went on listing its
+    entries — playable — after it was gone, and the hourly guide refresh
+    kept fetching its guide. The copy goes with the source, and a sweep
+    that is already running installs nothing for it afterwards."""
+    from iptv import m3u_parser
+    from iptv.manager import IPTVManager
+    from iptv.models import PlaylistSource
+    (tmp_path / "a.m3u").write_text("#EXTM3U\n#EXTINF:-1,Chan A\nhttp://a/1.ts\n",
+                                    encoding="utf-8")
+    (tmp_path / "b.m3u").write_text(
+        '#EXTM3U url-tvg="http://b/guide.xml"\n#EXTINF:-1,Chan B\nhttp://b/1.ts\n',
+        encoding="utf-8")
+    a = PlaylistSource(id="a", name="A", kind="m3u_file", url=str(tmp_path / "a.m3u"))
+    b = PlaylistSource(id="b", name="B", kind="m3u_file", url=str(tmp_path / "b.m3u"))
+    mgr = IPTVManager(sources=[a, b], data_dir=str(tmp_path / "cache"))
+    guides = []
+    mgr.epg.update_async = lambda url, **kw: guides.append(url)   # no guide is fetched for real
+    real_parse = m3u_parser.parse_m3u
+    published = []
+
+    def parse(source_id, *args, **kwargs):
+        pl = real_parse(source_id, *args, **kwargs)
+        if source_id == "b":
+            mgr.set_sources([a])              # the user removes B while its load runs
+        return pl
+
+    try:
+        with mock.patch.object(m3u_parser, "parse_m3u", side_effect=parse):
+            thread = mgr.load_all_async(None, lambda ok, pl: published.append(pl.source_id))
+            thread.join(timeout=60)
+        assert not thread.is_alive() and published == ["a", "b"]
+        assert mgr.playlist_for("a") is not None
+        assert mgr.playlist_for("b") is None       # gone with the source, though its load finished
+        mgr.set_active_source("b")
+        assert mgr.current_playlist() is None      # "current" serves nothing of it
+
+        # The hourly guide refresh goes over the loaded copies: B's is not among them.
+        mgr.enable_epg = True
+        mgr.cache.epg_age = lambda url: None       # "never fetched"
+        guides.clear()
+        mgr.maybe_refresh_epg()
+        assert guides == []
+
+        # Switched off is gone the same way.
+        mgr.set_sources([a, b])
+        thread = mgr.load_all_async(None, lambda ok, pl: None)
+        thread.join(timeout=60)
+        assert not thread.is_alive() and mgr.playlist_for("b") is not None
+        off = PlaylistSource(id="b", name="B", kind="m3u_file",
+                             url=str(tmp_path / "b.m3u"), enabled=False)
+        mgr.set_sources([a, off])
+        assert mgr.loaded_source_ids() == ["a"]
+
+        # A single-source load (the agent's own manager) installs nothing for
+        # a source that is gone meanwhile either — without a cache copy …
+        mgr.set_sources([a, b])
+        with mock.patch.object(m3u_parser, "parse_m3u", side_effect=parse):
+            t = mgr.load_source_async(b, use_cache=False)
+            t.join(timeout=60)
+        assert not t.is_alive() and mgr.playlist_for("b") is None
+
+        # … and from its cache copy on: B is removed after the copy was read
+        # and before it is installed. What is served is noted at each of the
+        # three publishes (the cache copy; the end of the load and the
+        # background refresh's result — those two in either order).
+        mgr.set_sources([a, b])
+        real_load = mgr.cache.load_playlist
+
+        def read_then_drop(source_id, *args, **kwargs):
+            payload = real_load(source_id, *args, **kwargs)
+            if source_id == "b":
+                mgr.set_sources([a])
+            return payload
+
+        served, done = [], threading.Event()
+
+        def note(_ok, _pl):
+            served.append(mgr.playlist_for("b"))
+            if len(served) == 3:
+                done.set()
+
+        with mock.patch.object(mgr.cache, "load_playlist", side_effect=read_then_drop):
+            t = mgr.load_source_async(b, on_done=note)
+            t.join(timeout=60)
+        assert not t.is_alive() and done.wait(30)
+        assert served == [None, None, None]
+
+        # … and "the active source" — what that manager lazily loads — is
+        # never a switched-off one: its copy was dropped at once, and
+        # nothing was ever loaded while the first configured source was off.
+        mgr.set_sources([
+            PlaylistSource(id="a", name="A", kind="m3u_file", url=str(tmp_path / "a.m3u"),
+                           enabled=False), b])
+        for active in ("", "a"):                   # nothing marked active; the switched-off one marked
+            mgr.set_active_source(active)
+            assert mgr.active_source() is b, active
+    finally:
+        mgr.shutdown()
+
+
+def test_late_search_result_cannot_rebind_the_grid_to_old_objects(tmp_path):
+    """(Review of the 10.0 hotfix.) A global search runs off the GUI thread.
+    When a new generation was published while it ran, its late answer still
+    passed the sequence check and rebound the grid to the PREVIOUS
+    generation's objects — which switched off the very guard that keeps the
+    grid on the objects the manager serves."""
+    import copy
+    from iptv.manager import _playlist_signature
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        tab._current_source_id = "a"
+        pl = tab._manager.playlist_for("a")
+        captured = []                            # the search's answer, delivered late
+        tab._manager.search_async = lambda q, cb: captured.append(cb)
+        tab._on_search("chan")
+        assert len(captured) == 1
+
+        old_objects = list(pl.channels)          # what the search is scanning
+        new = copy.deepcopy(pl)                  # a new generation lands meanwhile
+        new.channels.append(Channel(id=make_id("a", "live", "9"), name="a chan 9",
+                                    url="http://a/9.ts", group="News", section=SECTION_LIVE))
+        new.signature = _playlist_signature(new)
+        tab._manager._playlists["a"] = new
+        tab._on_load_done(True, new)
+        _settle()
+
+        captured[0]({SECTION_LIVE: old_objects})   # the stale answer arrives now
+        assert tab._current_items
+        assert all(any(i is c for c in new.channels) for i in tab._current_items)
+        assert not any(i is c for i in tab._current_items for c in old_objects)
+    finally:
+        _close_tab(tab)
+
+
+def test_a_partial_copy_is_kept_across_an_equally_partial_refresh(tmp_path):
+    """(Review of the 10.0 hotfix.) A live PARTIAL copy used to be replaced
+    by every fresh load, an identical one included — so a source with one
+    series whose request keeps failing got a new generation (and a grid
+    rebuild that loses the scroll place) on every refresh. A HEALTHY load
+    still replaces it: that is how the error state ends."""
+    from iptv import xtream
+    from iptv.manager import IPTVManager
+    from iptv.models import Episode, PlaylistSource
+
+    def series(sid, name, eps):
+        return Series(id=make_id("s1", "series", sid), name=name,
+                      episodes=[Episode(season=1, episode=e,
+                                        url=f"http://x:8080/series/u/p/{sid}-{e}.mp4")
+                                for e in eps])
+
+    mgr = IPTVManager(sources=[PlaylistSource(id="s1", name="x", kind="xtream",
+                                              url="http://x:8080", username="u", password="p")],
+                      data_dir=str(tmp_path))
+    err = xtream.XtreamLoadError(xtream.XtreamErrorKind.UNREACHABLE,
+                                 "The Xtream provider could not be reached.")
+    healthy = xtream.XtreamPlaylist(source_id="s1")
+    healthy.series = [series("7", "Show A", [1, 2]), series("8", "Show B", [1])]
+    gap = xtream.XtreamPlaylist(source_id="s1", error=err)
+    gap.series = [series("7", "Show A", []), series("9", "Show C", [1])]   # A's lookup failed; C is new
+    same_gap = xtream.XtreamPlaylist(source_id="s1", error=err)
+    same_gap.series = [series("7", "Show A", []), series("9", "Show C", [1])]   # the same list, same order
+    recovered = xtream.XtreamPlaylist(source_id="s1")
+    recovered.series = [series("7", "Show A", [1, 2]), series("9", "Show C", [1])]
+
+    def load(part):
+        with mock.patch.object(xtream, "load_playlist", return_value=part):
+            with mock.patch.object(mgr.epg, "update_async"):
+                return mgr._refresh_source_inner(mgr.sources[0], None, None, True)
+
+    try:
+        first = load(healthy)
+        partial = load(gap)                 # a change beside the failure: a new generation, with holes
+        assert partial is not first and mgr.playlist_for("s1") is partial
+        assert sorted((s.name, len(s.episodes)) for s in partial.series) == [
+            ("Show A", 2), ("Show C", 1)]   # A's episodes came from the copy that had them
+        assert bool(partial.error)
+
+        again = load(same_gap)              # the same failure, the same content: nothing to gain by swapping
+        assert again is partial and mgr.playlist_for("s1") is partial
+        assert bool(getattr(again, "error", None))   # and it still says so
+
+        fixed = load(recovered)             # the server is fine again: the healthy copy takes over
+        assert fixed is not partial and mgr.playlist_for("s1") is fixed
+        assert not getattr(fixed, "error", None)
+    finally:
+        mgr.shutdown()
+
+
+def test_xtream_loader_marks_a_failed_series_lookup_on_the_playlist():
+    """The contract the hole-filling relies on — pinned at the LOADER, not
+    built by hand (review of the 10.0 hotfix): one failed get_series_info
+    leaves THAT series with no episodes and sets ``error`` on the playlist;
+    everything else is delivered normally."""
+    from iptv import xtream
+    from iptv.models import PlaylistSource
+    src = PlaylistSource(id="s1", name="x", kind="xtream", url="http://x:8080",
+                         username="u", password="p")
+    lists = {
+        "get_live_categories": [{"category_id": "1", "category_name": "Live"}],
+        "get_live_streams": [{"stream_id": "11", "name": "Chan"}],
+        "get_vod_categories": [],
+        "get_series_categories": [{"category_id": "5", "category_name": "Series"}],
+        "get_series": [{"series_id": "7", "name": "Show A"},
+                       {"series_id": "8", "name": "Show B"}],
+    }
+
+    def series_info(source, series_id, is_cancelled=None):
+        if series_id == "7":
+            raise OSError("connection reset")
+        return {"episodes": {"1": [{"id": "81", "episode_num": "1", "title": "Pilot"}]}}
+
+    with mock.patch.object(xtream, "_authenticate", return_value=(
+            {"server_info": {"url": "http://x:8080", "port": "8080"}}, None)), \
+            mock.patch.object(xtream, "_get", side_effect=lambda s, action, **_: lists.get(action, [])), \
+            mock.patch.object(xtream, "_get_series_info", side_effect=series_info):
+        part = xtream.load_playlist(src)
+    assert isinstance(part.error, xtream.XtreamLoadError)
+    assert [c.name for c in part.channels] == ["Chan"]
+    assert [(s.name, len(s.episodes)) for s in part.series] == [("Show A", 0), ("Show B", 1)]
+
+
+def test_classify_keeps_the_series_a_loader_delivered_beside_live_channels():
+    """(Found while verifying the 10.0 hotfix — in the code since the first
+    snapshot.) The sort into live / movies / series rebuilt the series list
+    from the LIVE entries. Xtream delivers its three sections apart, so with
+    ONE live channel on the source every series it delivered was dropped
+    after the load — shown nowhere, and saved to the cache that way. The
+    pass adds what it groups; it never discards what the loader put there."""
+    from iptv import classify, xtream
+    from iptv.models import PlaylistSource
+    src = PlaylistSource(id="s1", name="x", kind="xtream", url="http://x:8080",
+                         username="u", password="p")
+    lists = {
+        "get_live_categories": [{"category_id": "1", "category_name": "Live"}],
+        "get_live_streams": [{"stream_id": "11", "name": "Chan"}],
+        "get_vod_categories": [{"category_id": "3", "category_name": "Movies"}],
+        "get_vod_streams": [{"stream_id": "21", "name": "Big Film",
+                             "container_extension": "mp4"}],
+        "get_series_categories": [{"category_id": "5", "category_name": "Series"}],
+        "get_series": [{"series_id": "7", "name": "Show A"},
+                       {"series_id": "8", "name": "Show B"}],
+    }
+    info = {"episodes": {"1": [{"id": "81", "episode_num": "1", "title": "Pilot"}]}}
+
+    def load(content_type="auto"):
+        """The real loader, then the pass the manager runs after it."""
+        with mock.patch.object(xtream, "_authenticate", return_value=(
+                {"server_info": {"url": "http://x:8080", "port": "8080"}}, None)), \
+                mock.patch.object(xtream, "_get", side_effect=lambda s, action, **_: lists.get(action, [])), \
+                mock.patch.object(xtream, "_get_series_info", return_value=info):
+            pl = xtream.load_playlist(src)
+        assert not getattr(pl, "error", None) and len(pl.series) == 2   # what the loader delivers
+        return classify.classify(pl, forced=content_type)
+
+    series = [("Show A", 1), ("Show B", 1)]
+    pl = load()
+    assert [c.name for c in pl.channels] == ["Chan"]
+    assert [m.name for m in pl.movies] == ["Big Film"]
+    assert [(s.name, len(s.episodes)) for s in pl.series] == series
+
+    # The Content override decides about the LIVE entries only; what the
+    # provider delivered as movies and series is never discarded.
+    pl = load("live")
+    assert [c.name for c in pl.channels] == ["Chan"] and len(pl.series) == 2
+    pl = load("vod")
+    assert pl.channels == [] and [m.name for m in pl.movies] == ["Big Film", "Chan"]
+    assert [(s.name, len(s.episodes)) for s in pl.series] == series
+
+    # A playlist that arrives as plain entries (every M3U parser output) is
+    # sorted exactly as before.
+    from iptv.models import Channel
+    plain = Playlist(source_id="m")
+    plain.channels = [Channel(id="m::1", name="Chan", url="http://m/1.ts", section=SECTION_LIVE),
+                      Channel(id="m::2", name="Show S01E02", url="http://m/2.mp4", section=SECTION_LIVE)]
+    classify.classify(plain)
+    assert [c.name for c in plain.channels] == ["Chan"] and len(plain.series) == 1
+
+
+def test_a_live_partial_copy_is_never_replaced_by_an_older_cache_copy(tmp_path):
+    """(Follow-up review of the 10.0 hotfix.) A source that keeps answering
+    partially: the partial copy went live but was never saved, so the next
+    refresh found an OLDER cache — and because the loaded copy was partial,
+    installed that one over it. The pane went back to older content and was
+    rebuilt twice on every refresh, and the cache never advanced. The cache
+    copy is only for when nothing is loaded, and a partial load that only
+    ADDS is saved like any other."""
+    from iptv import xtream
+    from iptv.manager import IPTVManager
+    from iptv.models import Channel, PlaylistSource
+    mgr = IPTVManager(sources=[PlaylistSource(id="s1", name="x", kind="xtream",
+                                              url="http://x:8080", username="u", password="p")],
+                      data_dir=str(tmp_path))
+
+    def chan(cid):
+        return Channel(id=make_id("s1", "live", cid), name=f"Chan {cid}",
+                       url=f"http://x:8080/live/u/p/{cid}.ts", section=SECTION_LIVE)
+
+    def playlist(channels, error=None):
+        pl = xtream.XtreamPlaylist(source_id="s1", error=error)
+        pl.channels = channels
+        return pl
+
+    unreachable = xtream.XtreamLoadError(xtream.XtreamErrorKind.UNREACHABLE,
+                                         "The Xtream provider could not be reached.")
+    cached = lambda: [c["name"] for c in mgr.cache.load_playlist("s1")["channels"]]
+    published = []
+
+    def sweep(answers):
+        with mock.patch.object(xtream, "load_playlist", side_effect=answers):
+            with mock.patch.object(mgr.epg, "update_async"):
+                mgr._load_one(mgr.sources[0], None,
+                              lambda ok, pl: published.append(pl), True)
+
+    try:
+        sweep([playlist([chan("1"), chan("2")])])
+        healthy = mgr.playlist_for("s1")
+        assert cached() == ["Chan 1", "Chan 2"]
+
+        # A new channel arrives beside a failed request: live at once, and saved.
+        sweep([playlist([chan("1"), chan("2"), chan("3")], unreachable)])
+        partial = mgr.playlist_for("s1")
+        assert partial is not healthy
+        assert [c.name for c in partial.channels] == ["Chan 1", "Chan 2", "Chan 3"]
+        assert cached() == ["Chan 1", "Chan 2", "Chan 3"]      # the cache advanced
+
+        # The same partial answer again — the usual case with one broken request.
+        live = mgr.playlist_for("s1")
+        published.clear()
+        sweep([playlist([chan("1"), chan("2"), chan("3")], unreachable)])
+        assert mgr.playlist_for("s1") is live                  # never an older copy, never a new one
+        assert published and all(p is live for p in published)  # and nothing else was put on show
+        assert [c.name for c in mgr.playlist_for("s1").channels] == ["Chan 1", "Chan 2", "Chan 3"]
+
+        # A partial load that LOST entries is still not saved over the cache.
+        with mock.patch.object(mgr.cache, "save_playlist",
+                               wraps=mgr.cache.save_playlist) as save:
+            sweep([playlist([chan("1")], unreachable)])
+            assert save.call_count == 0
+        assert cached() == ["Chan 1", "Chan 2", "Chan 3"]
+
+        # The cache still holds the better list while the live copy is the
+        # short one: the next refresh neither puts the cached list back on
+        # show nor lets the short one be saved over it.
+        live = mgr.playlist_for("s1")
+        published.clear()
+        sweep([playlist([chan("1")], unreachable)])
+        assert mgr.playlist_for("s1") is live
+        assert published and all(p is live for p in published)
+        assert cached() == ["Chan 1", "Chan 2", "Chan 3"]
+    finally:
+        mgr.shutdown()
+
+
+def test_info_view_a_still_the_lookup_brings_survives_a_dead_poster():
+    """(Follow-up review of the 10.0 hotfix.) The dead-poster guard blanked
+    the still too. When nothing — or only the logo — had taken the dead
+    poster's place, a still the lookup brought was never shown; it used to
+    become the picture."""
+    from gui.iptv_tab import tr
+    # Nothing had replaced the poster: the still becomes THE picture.
+    panel = _detail_panel()
+    try:
+        movie = _movie_item()
+        movie.poster = "http://img/poster.jpg"
+        panel.show_item(movie)
+        panel._on_artwork_gone("http://img/poster.jpg")
+        assert panel.backdrop.text() == tr('No artwork available')
+        panel._manager.fetch_artwork.reset_mock()
+        panel._manager.resolve_metadata.call_args.args[3](
+            panel._expected_meta_key, {"backdrop": "http://img/still.jpg"})
+        assert [c.args[0] for c in panel._manager.fetch_artwork.call_args_list] == [
+            "http://img/still.jpg"]
+        assert panel._expected_artwork_url == "http://img/still.jpg"
+        assert not panel.still.isVisibleTo(panel)      # the picture, not a second image
+    finally:
+        _close_panel(panel)
+    # The logo had replaced it: the logo stays the picture, the still is the second image.
+    panel = _detail_panel()
+    try:
+        movie = _movie_item("s1::m2")
+        movie.poster, movie.logo = "http://img/poster.jpg", "http://img/logo.png"
+        panel.show_item(movie)
+        panel._on_artwork_gone("http://img/poster.jpg")
+        assert panel._expected_artwork_url == "http://img/logo.png"
+        panel._manager.fetch_artwork.reset_mock()
+        panel._manager.resolve_metadata.call_args.args[3](
+            panel._expected_meta_key, {"backdrop": "http://img/still.jpg"})
+        assert [c.args[0] for c in panel._manager.fetch_artwork.call_args_list] == [
+            "http://img/still.jpg"]
+        assert panel._expected_artwork_url == "http://img/logo.png"
+    finally:
+        _close_panel(panel)
+
+
+def test_a_failed_first_source_leaves_the_pane_for_the_next_one(tmp_path):
+    """(Security follow-up of the 10.0 hotfix.) The first source to arrive
+    became the visible one even when its load had FAILED: an empty pane while
+    later sources loaded, and none of them took it. The first source WITH
+    content takes the pane; the status line carries the failure either way."""
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        tab._on_load_done(False, Playlist(source_id="a"))     # A's load failed
+        assert tab._current_source_id == ""
+        assert list(getattr(tab, "_current_items", [])) == []
+
+        pl_b = tab._manager.playlist_for("b")                 # the next source has content
+        tab._on_load_done(True, pl_b)
+        assert tab._current_source_id == "b"
+        assert tab._current_items and all(
+            any(i is c for c in pl_b.channels) for i in tab._current_items)
+        assert tab._manager.current_playlist() is pl_b    # search and "current" follow the source on show
+    finally:
+        _close_tab(tab)
+
+
+def test_a_publish_runs_the_search_in_the_box_again(tmp_path):
+    """(Follow-up review of the 10.0 hotfix.) A publish re-shows the section —
+    the unfiltered one — while the pane shows the RESULTS of the query in the
+    box. The query is run again on the new objects instead of leaving the box
+    and the view disagreeing until the user retypes. A query left in the box
+    after the user moved on to a folder is NOT run again: the folder is what
+    is on show and it stays there (security review of the 10.0 hotfix — the
+    re-run used to pull the user out of the folder they had just clicked)."""
+    import copy
+    from iptv.manager import _playlist_signature
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        tab._refresh = lambda: None
+        tab._current_source_id = "a"
+        tab._manager.set_active_source("a")
+        pl = tab._manager.playlist_for("a")
+        queries = []
+        tab._manager.search_async = lambda q, cb: (queries.append(q), cb(tab._manager.search(q)))
+        tab._search.setText("chan")
+        tab._search_timer.stop()               # the box is driven by hand below
+
+        def generation(number):
+            """A new object generation of A lands: one more channel in News."""
+            new = copy.deepcopy(pl)
+            new.channels.append(Channel(id=make_id("a", "live", str(number)),
+                                        name=f"a chan {number}", url=f"http://a/{number}.ts",
+                                        group="News", section=SECTION_LIVE))
+            new.signature = _playlist_signature(new)
+            tab._manager._playlists["a"] = new
+            tab._on_load_done(True, new)
+            _settle()
+            return new
+
+        tab._on_search("chan")                 # the debounced run; its results are on show
+        assert queries == ["chan"] and tab._results_shown
+        new = generation(9)
+        assert queries == ["chan", "chan"]     # again, on the new generation
+        assert tab._results_shown
+        assert tab._current_items and all(any(i is c for c in new.channels) for i in tab._current_items)
+
+        # The user clicks a folder while the query stays in the box (the
+        # scope toggle is off, so the folder is shown unfiltered).
+        tab._show_section(SECTION_LIVE, "News", "a")
+        assert tab._search.text() == "chan" and not tab._results_shown
+        newer = generation(10)
+        assert queries == ["chan", "chan"]     # not run: the folder stays on show
+        assert not tab._results_shown
+        assert tab._current_items and all(
+            any(i is c for c in newer.channels) for i in tab._current_items)
+
+        # A search that is still RUNNING when a publish lands — its results
+        # are not on show yet — is spent by the publish like any other; the
+        # user is waiting for them, so the query runs again. It used to be
+        # dropped and never run again: the box held a query over the
+        # unfiltered pane until the text was edited (follow-up review of the
+        # 10.0 hotfix).
+        pending = []                            # every search started; its answer is held back
+        tab._manager.search_async = lambda q, cb: pending.append((q, cb))
+        tab._on_search("chan")
+        assert len(pending) == 1 and tab._results_shown
+        newest = generation(12)
+        assert [q for q, _ in pending] == ["chan", "chan"]     # run again, on the new objects
+        # … and once more when another publish lands before that answer comes.
+        pending.clear()
+        newest = generation(13)
+        assert [q for q, _ in pending] == ["chan"]
+        pending[0][1]({SECTION_LIVE: list(newest.channels)})  # the answer of the last flight
+        assert tab._results_shown
+        assert tab._current_items and all(
+            any(i is c for c in newest.channels) for i in tab._current_items)
+
+        # A folder the user opens WHILE a search is running is not replaced
+        # by its late answer either (a tree, dropdown or chip click spent
+        # nothing; only a publish did).
+        tab._set_status("Loaded 12 entries from 1 source(s)")
+        pending.clear()
+        tab._on_search("chan")
+        assert len(pending) == 1 and tab._status_lbl.text() == "Searching…"
+        tab._show_section(SECTION_LIVE, "News", "a")     # what a tree click does
+        folder = list(tab._current_items)
+        assert folder and not tab._results_shown
+        late = {SECTION_LIVE: [newest.channels[0]]}     # other items than the folder's
+        pending[0][1](late)                             # the late answer lands now
+        assert len(tab._current_items) == len(folder) and all(
+            a is b for a, b in zip(folder, tab._current_items))
+        assert not tab._results_shown
+        assert tab._status_lbl.text() == "Loaded 12 entries from 1 source(s)"   # not "Searching…" for good
+
+        # A NEWER search of the box is still running when the older one's
+        # answer lands: the line is that newer search's, and stays.
+        pending.clear()
+        tab._on_search("chan")
+        tab._on_search("cha")
+        assert len(pending) == 2 and tab._status_lbl.text() == "Searching…"
+        pending[0][1](late)                             # the OLDER answer lands first
+        assert tab._status_lbl.text() == "Searching…"
+        pending[1][1]({SECTION_LIVE: list(newest.channels)})
+        assert tab._results_shown and tab._status_lbl.text() != "Searching…"
+
+        # With the scope toggle on, the query filters the folder the user is
+        # in — and after a rebuild it is run again, on the new objects.
+        tab._scope_key = ("a", SECTION_LIVE, "News")
+        tab._scope_label = "News"
+        tab._scope_btn.setChecked(True)
+        tab._on_search("chan")
+        assert tab._results_shown
+        newest = generation(11)
+        assert tab._results_shown and queries == ["chan", "chan"]   # a scoped query never goes to the thread
+        assert tab._current_items and all(
+            tab._matches_query(i, "chan") and any(i is c for c in newest.channels)
+            for i in tab._current_items)
+    finally:
+        _close_tab(tab)
+
+
+def test_second_click_of_a_double_click_on_the_view_does_not_go_fullscreen(tmp_path):
+    """A double-click on ▶ inside the view, or on an episode row: the FIRST
+    click starts playback and the view goes away under the pointer, so the
+    second click lands on the video — as a double-click on the player, which
+    toggles fullscreen. Simulated here by delivering the double-click to
+    what is under the pointer once the view is gone. The shield lasts one
+    double-click interval, no longer."""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    from gui import iptv_tab as tab_mod
+    app = _qt_app()
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        _select_quietly(tab)
+        _settle()
+        target = tab._player.video_stack
+        local = QPointF(target.rect().center())
+
+        def double_click_on_the_video():
+            app.sendEvent(target, QMouseEvent(
+                QEvent.MouseButtonDblClick, local, local,
+                QPointF(target.mapToGlobal(target.rect().center())),
+                Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+
+        clock = {"now": 1000.0}
+        interval = QApplication.doubleClickInterval() / 1000.0
+        assert 0.05 < interval < 2
+        with mock.patch.object(tab._player, "play"), \
+                mock.patch.object(tab._player, "_toggle_fullscreen") as toggle, \
+                mock.patch.object(tab_mod.time, "monotonic",
+                                  side_effect=lambda: clock["now"]):
+            tab._detail.play_btn.click()      # first click: playback starts, the view goes
+            assert not tab._detail.isVisible()
+            clock["now"] = 1000.0 + interval / 2
+            double_click_on_the_video()
+            assert toggle.call_count == 0      # the stray second click is ignored
+
+            clock["now"] = 1000.0 + interval * 2   # later it is a request again
+            double_click_on_the_video()
+            assert toggle.call_count == 1
+    finally:
+        _close_tab(tab)
+
+
+def test_unchanged_same_objects_republish_does_not_rebuild(tmp_path):
+    """The other direction of the same rule: publishing the VERY objects the
+    grid shows again (startup: the cache copy, then the unchanged fresh
+    copy) rebuilds neither the tree nor the grid — the double populate used
+    to be two full GUI freezes per refresh on a large source."""
+    from iptv.manager import _playlist_signature
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        tab._current_source_id = "a"
+        pl = tab._manager.playlist_for("a")
+        pl.signature = _playlist_signature(pl)
+        with mock.patch.object(tab._grid, "set_items",
+                               wraps=tab._grid.set_items) as grid_items, \
+                mock.patch.object(tab, "_rebuild_sidebar",
+                                  wraps=tab._rebuild_sidebar) as sidebar:
+            tab._on_load_done(True, pl)
+            _settle()
+            assert (grid_items.call_count, sidebar.call_count) == (1, 1)
+            tab._on_load_done(True, pl)
+            _settle()
+            tab._on_load_done(True, pl)
+            _settle()
+        assert (grid_items.call_count, sidebar.call_count) == (1, 1)
+    finally:
+        _close_tab(tab)
+
+
 # -- DetailPanel: graceful miss, Identify, translate --------------------------
 
 def _detail_manager():
@@ -7707,7 +10598,7 @@ def test_info_view_takes_the_whole_picture_area(tmp_path):
         tab.resize(1500, 850)
         tab.show()
         _settle()
-        tab._on_item_selected(_movie_item())
+        _select_quietly(tab)
         _settle()
         rect = _stack_rect(tab)
         assert tab._detail.isVisibleTo(tab)
@@ -7885,7 +10776,7 @@ def test_select_covers_the_picture_and_play_hands_the_area_back(tmp_path):
         tab.show()
         _settle()
         movie = _movie_item()
-        tab._on_item_selected(movie)
+        _select_quietly(tab, movie)
         _settle()
         rect = _stack_rect(tab)
         assert tab._detail.geometry() == rect
@@ -7894,7 +10785,7 @@ def test_select_covers_the_picture_and_play_hands_the_area_back(tmp_path):
             assert play.call_args.args[0] is movie
             assert not tab._detail.isVisible()  # player has the area again
 
-        tab._on_item_selected(movie)  # Select again while that is playing
+        _select_quietly(tab, movie)  # Select again while that is playing
         _settle()
         assert tab._detail.isVisibleTo(tab)
         # (Play put a long "Loading …" in the status line, which wraps and
@@ -7939,7 +10830,7 @@ def test_info_view_follows_the_picture_area_when_it_changes_size(tmp_path):
         tab.resize(1500, 850)
         tab.show()
         _settle()
-        tab._on_item_selected(_movie_item())
+        _select_quietly(tab)
         _settle()
         before = _stack_rect(tab)
         assert tab._detail.geometry() == before
@@ -8379,3 +11270,71 @@ def test_info_view_poster_and_still_land_in_their_own_slots(tmp_path):
             assert not panel.verticalScrollBar().isVisible(), order
     finally:
         _close_panel(panel)
+
+
+def test_the_save_rule_reads_the_stored_payload_exactly_as_the_loader_builds_it(tmp_path):
+    """(Review of round 6.) The cache save rule reads a source's entry ids
+    from the STORED payload, without building the copy's objects (building a
+    78k-entry one again cost seconds and a transient copy). What it reads
+    must be what `_playlist_from_cache` builds — whatever shape a payload
+    has, ids of any type the cache can hold included (the loader builds them
+    as they are) — and what the loader cannot build at all is still read,
+    row by row."""
+    from iptv.manager import (IPTVManager, _entry_ids, _playlist_from_cache,
+                              _playlist_to_cache)
+    from iptv.models import Episode
+    mgr = IPTVManager(sources=[PlaylistSource(id="s", name="S", kind="m3u_url",
+                                              url="http://s/p.m3u")], data_dir=str(tmp_path))
+
+    def read(payload=None):
+        if payload is not None:
+            mgr.cache.save_playlist("s", payload)
+        return mgr._cache_ids("s")
+
+    try:
+        assert read() is None                        # nothing stored yet
+        pl = Playlist(source_id="s")
+        pl.channels.append(Channel(id=make_id("s", "live", "1"), name="Chan",
+                                   url="http://s/1.ts", section=SECTION_LIVE))
+        pl.movies.append(_movie_item("s::m1"))
+        pl.series.append(Series(id=make_id("s", "series", "7"), name="Show",
+                                episodes=[Episode(season=1, episode=2, url="http://s/e.mp4"),
+                                          Episode(season=2, episode=0, url="http://s/f.mp4")]))
+        pl.series.append(Series(id=make_id("s", "series", "8"), name="Bare"))
+        # What the app writes.
+        assert read(_playlist_to_cache(pl)) == _entry_ids(pl)
+        # Hand-written shapes: an episode without its numbers (the objects
+        # default to 0), null numbers, a series without episodes, an empty
+        # payload, ids of another type (a number, null — the loader builds
+        # them as they are, so the reader must not skip them).
+        shapes = [
+            {"channels": [{"id": "s::c", "name": "C", "url": "u"}],
+             "movies": [{"id": "s::m", "name": "M", "url": "u"}],
+             "series": [{"id": "s::s", "name": "S", "url": "",
+                         "episodes": [{"url": "u"}, {"season": 2, "episode": 3, "url": "u"},
+                                      {"season": None, "episode": None, "url": "u"}]},
+                        {"id": "s::t", "name": "T", "url": ""}]},
+            {},
+            {"channels": [{"id": 5, "name": "C", "url": "u"}],
+             "movies": [{"id": None, "name": "M", "url": "u"}],
+             "series": [{"id": 7, "name": "S", "url": "", "episodes": [{"url": "u"}]}]},
+        ]
+        for payload in shapes:
+            stored = read(payload)
+            built = _playlist_from_cache("s", mgr.cache.load_playlist("s"))
+            assert stored == _entry_ids(built), payload
+        # … but an id the cache cannot HOLD (unhashable) is skipped where it
+        # stands, and the rest of the payload is still read.
+        assert read({"channels": [{"id": ["x"], "name": "C", "url": "u"},
+                                  {"id": "s::c2", "name": "C2", "url": "u"}],
+                     "series": [{"id": {"a": 1}, "name": "S", "episodes": [{"url": "u"}]},
+                                {"id": "s::s2", "name": "S2", "episodes": [{"url": "u"}]}]}) == {
+            "entries": frozenset({"s::c2", "s::s2"}), "episodes": frozenset({("s::s2", 0, 0)})}
+        # … and what the loader cannot build at all is still read, row by row.
+        assert read({"channels": [{"name": "no id", "url": "u"}, "junk",
+                                  {"id": "s::c", "name": "C", "url": "u"}],
+                     "movies": "not a list",
+                     "series": [{"id": "s::t", "name": "T", "episodes": None}]}) == {
+            "entries": frozenset({"s::c", "s::t"}), "episodes": frozenset()}
+    finally:
+        mgr.shutdown()

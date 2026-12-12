@@ -412,6 +412,50 @@ def test_long_filenames_do_not_inflate_grid_minimum_size(qapp, fake_backends):
     assert grid.tiles[0].name_lbl.text() != long_name  # elided, not full
 
 
+def test_tile_name_is_never_read_as_markup(qapp, fake_backends):
+    """(Found while verifying the 10.0 hotfix — measured.) QLabel guesses per
+    text whether it is markup: a stream named like `<img src='file:///…'>` or
+    `<span style='font-size:400pt'>…` was rendered as markup in the tile's
+    name strip (a bare label showed that local image, and asked for 1599x608
+    for the span). A stream's name comes from its provider."""
+    from PySide6.QtGui import Qt
+    from iptv.models import Channel
+    grid = _grid(qapp, fake_backends)
+    tile = grid.tiles[0]
+    span = "<span style='font-size:400pt'>big</span>"
+    tile.assign(Channel(id="x", name=span, url="C:/x.mkv"), is_stream=False)
+    assert tile.name_lbl.textFormat() == Qt.PlainText
+    tile.name_lbl.setText(span)
+    assert tile.name_lbl.text() == span               # shown as it is
+    assert tile.name_lbl.sizeHint().height() < 60     # a guessing label wants 608
+
+
+def test_tile_and_picker_names_are_cut_to_a_paintable_length(qapp, fake_backends):
+    """(Follow-up review of the 10.0 hotfix.) A stream's name comes from its
+    provider. The tile's strip elides it on every resize and the picker
+    lists what it finds on the GUI thread on every keystroke: a 4 MB name
+    cost about half a second per elide. What is painted is cut; the entry
+    keeps its text."""
+    from iptv.models import SECTION_LIVE, Channel
+    from gui.multiview import _NAME_LIMIT, ChannelPickDialog
+    big = "N" * 2_000_000
+    grid = _grid(qapp, fake_backends)
+    tile = grid.tiles[0]
+    channel = Channel(id="x", name=big, url="C:/x.mkv")
+    tile.assign(channel, is_stream=False)
+    assert len(channel.name) == 2_000_000
+    assert len(tile._full_name) == _NAME_LIMIT
+    assert len(tile.name_lbl.text()) <= _NAME_LIMIT
+
+    class Manager:
+        def search(self, text):
+            return {SECTION_LIVE: [channel]}
+
+    dlg = ChannelPickDialog(Manager())
+    dlg._run("n")
+    assert len(dlg.results.item(0).text()) == _NAME_LIMIT
+
+
 def test_shutdown_stops_and_destroys_every_backend(qapp, fake_backends):
     made, _ = fake_backends
     from iptv.models import Channel

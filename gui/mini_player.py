@@ -184,6 +184,9 @@ class _VideoSurface(QWidget):
         self.setStyleSheet("background-color: #000000;")
         self._overlay = QLabel("", self)
         self._overlay.setAlignment(Qt.AlignCenter)
+        # "Opening <name>…" carries a name a provider can choose, and a QLabel
+        # guesses per text whether it is markup (see gui/iptv_tab.py).
+        self._overlay.setTextFormat(Qt.PlainText)
         self._overlay.setStyleSheet(scale_qss(
             "QLabel { color: #ffffff; background-color: rgba(5,7,12,0.8);"
             " border-radius: 6px; font-size: 14px; }"))

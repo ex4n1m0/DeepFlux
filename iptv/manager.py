@@ -267,11 +267,13 @@ class IPTVManager:
         self._active_source_id: Optional[str] = None
         self._lock = threading.RLock()
 
-        # source_id -> (content signature, url_tvg) of the last payload
-        # written to the playlist cache. An unchanged refresh (the common
-        # case) skips re-serializing a potentially tens-of-MB payload, and
-        # the GUI uses the signature on the playlist object to skip a full
-        # grid rebuild for the fresh copy.
+        # source_id -> (content signature, url_tvg, entry count) of the last
+        # payload written to the playlist cache (or read from it). An
+        # unchanged refresh (the common case) skips re-serializing a
+        # potentially tens-of-MB payload, and the GUI uses the signature on
+        # the playlist object to skip a full grid rebuild for the fresh copy.
+        # The entry count tells a partial load whether the cache holds MORE
+        # than it does (see _refresh_source_inner).
         self._saved_cache_state: Dict[str, tuple] = {}
 
         # Background work tracking.
@@ -293,6 +295,75 @@ class IPTVManager:
     def set_sources(self, sources: List[PlaylistSource]) -> None:
         with self._lock:
             self.sources = list(sources)
+            # Nothing serves a source that is gone or switched off — not the
+            # search box, not the hourly guide refresh, not "current": its
+            # loaded copy goes with it (a later re-enable loads it again,
+            # from the cache). A sweep that is running goes on with the list
+            # it started with; `_forget_if_gone` keeps such a source out.
+            wanted = {s.id for s in self.sources if s.enabled}
+            for sid in [sid for sid in self._playlists if sid not in wanted]:
+                del self._playlists[sid]
+
+    def _forget_if_gone(self, source_id: str) -> None:
+        """Called by the sweep around everything it installs for a source:
+        the list can change while the sweep runs (Settings → IPTV), and it
+        goes on with the list it started with."""
+        with self._lock:
+            if not any(s.id == source_id and s.enabled for s in self.sources):
+                self._playlists.pop(source_id, None)
+
+    def _cache_ids(self, source_id: str) -> Optional[Dict[str, frozenset]]:
+        """What the CACHE holds for a source — ``_entry_ids``' shape — or
+        None when there is no readable cache copy (then the recorded entry
+        count and the loaded copy are what the save rule has).
+
+        The ids are taken from the STORED payload, without building its
+        objects: the copy the sweep's cache phase parsed is gone by the
+        time the rule runs, and building a 78k-entry one again costs
+        seconds and a transient copy the size of the playlist (both
+        reviews of round 6). This reads exactly what ``_playlist_from_cache``
+        would build — the field names are its own (pinned by
+        test_a_partial_load_is_saved_only_when_it_keeps_every_cached_entry)."""
+        try:
+            cached = self.cache.load_playlist(source_id)
+            if cached is None:          # every decodable payload is read — an empty one holds nothing to lose
+                return None
+
+            def rows(field: str) -> List[Any]:
+                value = cached.get(field)
+                return value if isinstance(value, list) else []
+
+            series = [s for s in rows("series") if isinstance(s, dict)]
+
+            def holdable(value: Any) -> bool:
+                """An id the cache can HOLD — hashable: a list or a dict is
+                not, and the rule could not compare it either."""
+                try:
+                    hash(value)
+                except TypeError:
+                    return False
+                return True
+
+            # An id is read whatever its type, as the loader builds it (the
+            # app's loaders always write strings; a hand-edited row need
+            # not), as long as the cache can hold it: one the loader would
+            # build must never read as "not in the cache".
+            return {
+                "entries": frozenset(
+                    row["id"] for field in ("channels", "movies", "series")
+                    for row in rows(field)
+                    if isinstance(row, dict) and "id" in row
+                    and holdable(row["id"])),
+                "episodes": frozenset(
+                    (s["id"], e.get("season", 0), e.get("episode", 0))
+                    for s in series if "id" in s and holdable(s["id"])
+                    for e in ((s.get("episodes") or [])
+                              if isinstance(s.get("episodes"), list) else [])
+                    if isinstance(e, dict)),
+            }
+        except Exception:
+            logger.warning("cache copy of %s could not be read", source_id, exc_info=True)
+            return None
 
     def set_tmdb_key(self, key: str) -> None:
         self.metadata.set_tmdb_key(key)
@@ -333,11 +404,17 @@ class IPTVManager:
             self.framegrab = None
 
     def active_source(self) -> Optional[PlaylistSource]:
+        """The source marked active — while it exists and is switched on —
+        else the first switched-on one. A switched-off source is served
+        nothing (``_forget_if_gone``): picked here, as the agent's own
+        manager (no GUI bridge) lazily loads "the active source", its copy
+        was dropped at once and nothing was ever loaded while the first
+        configured source was off (review of round 6)."""
         with self._lock:
             for s in self.sources:
-                if s.id == self._active_source_id:
+                if s.enabled and s.id == self._active_source_id:
                     return s
-            return self.sources[0] if self.sources else None
+            return next((s for s in self.sources if s.enabled), None)
 
     def set_active_source(self, source_id: str) -> None:
         with self._lock:
@@ -372,6 +449,7 @@ class IPTVManager:
                                 # every source loading at once, the last one to
                                 # finish must not yank the user's selection.
                                 self._active_source_id = self._active_source_id or source.id
+                            self._forget_if_gone(source.id)
                             if on_done:
                                 on_done(True, playlist)
                             # Then refresh in the background, and notify on_done
@@ -382,6 +460,7 @@ class IPTVManager:
                                 try:
                                     with cyclic_gc_deferred():
                                         pl = self._refresh_source(source, on_progress, on_done, True)
+                                    self._forget_if_gone(source.id)
                                     if on_done:
                                         on_done(pl.total > 0, pl)
                                 except Exception:
@@ -391,6 +470,7 @@ class IPTVManager:
                             return
 
                     playlist = self._refresh_source(source, on_progress, on_done, False)
+                    self._forget_if_gone(source.id)
                     ok = playlist.total > 0
             except Exception:
                 logger.exception("load_source_async failed for %s", source.name)
@@ -533,7 +613,27 @@ class IPTVManager:
         if epg_url and epg_url != pl.url_tvg:
             pl.url_tvg = epg_url
 
-        # Content signature — cheap identity of WHAT this playlist contains.
+        with self._lock:
+            prev = self._playlists.get(source.id)
+
+        # A PARTIAL load — the Xtream loader marks it with ``error`` when one
+        # of its per-series requests fails — must not replace the live copy
+        # with holes: a series that came back with NO episodes keeps the ones
+        # the live copy holds. Same id AND same name, so a switched server
+        # never inherits the old one's episode links. The live copy may be a
+        # partial one itself (it keeps its ``error``): its episodes are still
+        # the best there are, so this does not require a healthy copy. The
+        # full-content signature would otherwise see "changed" and install
+        # the holes (independent review of the 9.9 hotfix, 2026-12-12).
+        if getattr(pl, "error", None) and prev is not None and prev.total > 0:
+            previous = {s.id: s for s in getattr(prev, "series", [])}
+            for s in pl.series:
+                old = previous.get(s.id)
+                if (not s.episodes and old is not None and old.episodes
+                        and old.name == s.name):
+                    s.episodes = list(old.episodes)
+
+        # Content signature — identity of everything this playlist contains.
         # Unchanged across a refresh → the multi-MB cache re-serialize below
         # is skipped and the GUI skips the grid rebuild for the fresh copy.
         pl.signature = _playlist_signature(pl)
@@ -541,8 +641,43 @@ class IPTVManager:
         # Persist to cache — skipped when nothing changed since the last
         # save: a 74k-entry payload is tens of MB of asdict+json.dumps for
         # byte-identical content on every refresh.
-        state = (pl.signature, pl.url_tvg)
-        if self._saved_cache_state.get(source.id) != state:
+        state = (pl.signature, pl.url_tvg, pl.total)
+        # A PARTIAL load that LOST anything is never saved (the rule the
+        # cancelled parse above already follows): a list request that failed
+        # — the Xtream loader then returns that section short or empty — must
+        # not become what the next start shows first. "Kept" is what the
+        # CACHE holds — it may still hold a healthy copy that the live one,
+        # itself partial, has lost — and "lost" means an entry or an episode
+        # that is missing from it, not a smaller TOTAL (growth elsewhere used
+        # to cancel a lost list out). The cache is READ for the rule, here
+        # and now — the sweep and a single-source refresh alike: what it
+        # holds at this moment is what must not be lost, a copy another
+        # refresh saved meanwhile included. A partial that holds everything
+        # the cache holds only ADDS to what the next start shows, and is
+        # saved like any other — or the cache would never advance again for
+        # a source with one request that keeps failing; what an EARLIER
+        # partial answer had and this one lacks did not reach the cache
+        # unless the cache holds it too — which the comparison settles. An
+        # entry that only MOVED to another section (the Content setting, a
+        # renamed group) is not lost: the ids are compared across the
+        # sections. Fewer entries than the cache last held is lost before
+        # the cache is read at all. Where no cache copy is readable (a
+        # locked database), what the LOADED copy holds stands in — it may be
+        # a partial one itself, but it is better than nothing. The live copy
+        # still takes the partial load; the status line reports the failed
+        # one (security review and follow-up reviews of the 10.0 hotfix).
+        lost = False
+        if getattr(pl, "error", None):
+            cached = self._saved_cache_state.get(source.id)
+            if cached is not None and pl.total < cached[2]:
+                lost = True
+            else:
+                cache_holds = self._cache_ids(source.id)
+                if cache_holds is not None:
+                    lost = not _keeps_everything(_entry_ids(pl), cache_holds)
+                elif prev is not None and prev.total > 0:
+                    lost = not _keeps_everything(_entry_ids(pl), _entry_ids(prev))
+        if self._saved_cache_state.get(source.id) != state and not lost:
             self.cache.save_playlist(source.id, _playlist_to_cache(pl), url_tvg=pl.url_tvg)
             self._saved_cache_state[source.id] = state
 
@@ -558,14 +693,21 @@ class IPTVManager:
         # ones, so curated state "vanished" until the next refresh. The
         # fresh parse is byte-identical (same signature + url_tvg), so
         # nothing is lost by keeping the objects the user is looking at.
-        with self._lock:
-            prev = self._playlists.get(source.id)
+        # A live PARTIAL copy is kept across an equally partial refresh (the
+        # same holes — nothing is gained by swapping, and the grid would be
+        # rebuilt on every refresh of a source with one request that keeps
+        # failing) and replaced only by a healthy load: that is how its
+        # error state ends (review of the 10.0 hotfix).
         if (prev is not None and prev.total > 0
-                and not getattr(prev, "error", None)
+                and (not getattr(prev, "error", None) or getattr(pl, "error", None))
                 and pl.signature == getattr(prev, "signature", "")
                 and pl.url_tvg == prev.url_tvg):
-            if getattr(pl, "stale", False):
-                prev.stale = True
+            # A failed refresh — or a partial one whose holes were filled from
+            # this copy: the status line says so. ASSIGNED, never only set: the
+            # copy stays live across refreshes, so the note has to go again
+            # once a later refresh succeeds with the same content (it used to
+            # stay up until the content changed).
+            prev.stale = bool(getattr(pl, "stale", False) or getattr(pl, "error", None))
             published = prev
         else:
             published = pl
@@ -689,10 +831,39 @@ class IPTVManager:
                         try:
                             with cyclic_gc_deferred():
                                 self._load_one(src, on_progress, on_done, use_cache)
-                        except Exception:
+                        except Exception as exc:
                             logger.exception("load failed for source %s", src.name)
+                            # Nothing of this source may be installed — the
+                            # cache read or a decode can raise before any copy
+                            # is. An EMPTY copy is installed and published all
+                            # the same, or the tab counts the source as "still
+                            # loading" until the next sweep; it says that the
+                            # load FAILED, which is neither an empty source
+                            # nor a provider that answered.
+                            # The TYPE only: an exception message can hold a
+                            # provider URL with its credentials, and nothing
+                            # of the kind is shown. The log has the details.
+                            failed = Playlist(source_id=src.id)
+                            failed.load_error = type(exc).__name__
+                            with self._lock:
+                                installed = self._playlists.get(src.id)
+                                if installed is None or installed.total == 0:
+                                    self._playlists[src.id] = failed
+                                    installed = failed
+                                else:
+                                    # A copy is loaded — the cache phase of
+                                    # this very sweep may have just installed
+                                    # it — and the refresh raised. It stays
+                                    # what is served and says that the
+                                    # refresh failed, like any other failed
+                                    # refresh: publishing the empty one
+                                    # instead read "Loaded N entries" with no
+                                    # word of it (follow-up review of the
+                                    # 10.0 hotfix).
+                                    installed.stale = True
+                            self._forget_if_gone(src.id)
                             if on_done:
-                                on_done(False, Playlist(source_id=src.id))
+                                on_done(False, installed)
                     # A finished sweep means a burst of fresh artwork on disk —
                     # the right moment to keep the cache inside its size cap.
                     self.enforce_cache_limit_async()
@@ -729,20 +900,40 @@ class IPTVManager:
                 # and stamp it on the object so the GUI can skip the rebuild.
                 playlist.signature = _playlist_signature(playlist)
                 self._saved_cache_state[source.id] = (
-                    playlist.signature, playlist.url_tvg)
+                    playlist.signature, playlist.url_tvg, playlist.total)
                 self._apply_favorites(playlist)
                 self._apply_overrides(playlist)
                 with self._lock:
-                    self._playlists[source.id] = playlist
-                    self._active_source_id = self._active_source_id or source.id
+                    live = self._playlists.get(source.id)
+                    # The cache copy is only for when NOTHING is loaded. A
+                    # loaded copy is never older than the cache (the cache is
+                    # written from it, or read before it), and it is what the
+                    # grid is bound to: installing the cache copy put NEW
+                    # objects under the grid — which skips its rebuild for
+                    # unchanged content, so a favorite or an Identify pick
+                    # landed on objects nothing served any more (review of the
+                    # 9.9 hotfix) — and over a live PARTIAL copy it even put
+                    # an OLDER list back on show: two grid rebuilds and a
+                    # flash-back on every refresh of a source with one request
+                    # that keeps failing (follow-up review of the 10.0 hotfix).
+                    loaded = live is not None and live.total > 0
+                    if not loaded:
+                        self._playlists[source.id] = playlist
+                        self._active_source_id = self._active_source_id or source.id
+                self._forget_if_gone(source.id)
                 if on_done:
-                    on_done(True, playlist)
+                    # Publishing at all matters: a reload that removed the
+                    # source on show waits for this to hand the pane to a
+                    # remaining one — before the refresh starts.
+                    on_done(True, live if loaded else playlist)
                 # Cache shown; refresh in place so stale data doesn't stick.
                 pl = self._refresh_source(source, on_progress, on_done, True)
+                self._forget_if_gone(source.id)
                 if on_done:
                     on_done(pl.total > 0, pl)
                 return
         pl = self._refresh_source(source, on_progress, on_done, False)
+        self._forget_if_gone(source.id)
         if on_done:
             on_done(pl.total > 0, pl)
 
@@ -1405,18 +1596,58 @@ class IPTVManager:
 
 
 def _playlist_signature(pl: Playlist) -> str:
-    """Cheap content identity for a playlist: sha1 over every entry id + url_tvg.
+    """Content identity for a playlist: sha1 over EVERYTHING a load can bring.
 
-    Computed on worker threads only (the load path). Used to skip redundant
-    cache re-serializations and to let the GUI skip a full grid rebuild when
-    a fresh parse is byte-for-byte the same content the grid already shows.
+    Every item's full content — the dataclass repr, i.e. all fields: names,
+    urls, logos, groups, extras, a series' episodes — in list order (so a
+    moved section or a changed order counts too), then the categories and
+    url_tvg. Computed on worker threads only (the load path).
+
+    It gates three skips — the cache re-save, the grid rebuild and keeping
+    the live copy on a refresh — so it has to change whenever ANYTHING the
+    user can see changed. Its first version hashed only the entry ids: ids
+    derive from name+url (M3U) or the server's own id (Xtream), so a
+    per-source Content override on a loaded source, a provider changing a
+    logo or group-title, and a series gaining an episode all looked
+    "unchanged" and were silently dropped (post-release review of 9.9,
+    2026-12-12). Cost, measured on the largest real source (78k entries):
+    0.35 s of worker time where the id hash took 0.02 s, with the GUI
+    thread's worst lateness still under 5 ms — pure-Python work under the
+    1 ms switch interval. Do not "optimize" it back to a subset of fields.
     """
     h = hashlib.sha1()
-    for i in pl.channels + pl.movies + pl.series:
-        h.update(getattr(i, "id", "").encode("utf-8", "replace"))
-        h.update(b"\x00")
     h.update((pl.url_tvg or "").encode("utf-8", "replace"))
+    h.update(b"\x00")
+    update = h.update
+    for items in (pl.channels, pl.movies, pl.series, pl.categories):
+        for item in items:
+            update(repr(item).encode("utf-8", "replace"))
+            update(b"\x00")
     return h.hexdigest()[:16]
+
+
+def _entry_ids(pl: Any) -> Dict[str, frozenset]:
+    """What a playlist holds — to tell a partial load that LOST something
+    from one that only adds: every ENTRY id, pooled across the sections
+    (the section is a classification — the Content setting and the
+    provider's group names decide it — so an entry that only moved must not
+    read as lost), and the episodes by their place in the series (series
+    id, season, number)."""
+    series = list(getattr(pl, "series", None) or [])
+    held: Dict[str, frozenset] = {
+        "entries": frozenset(
+            e.id for field in ("channels", "movies", "series")
+            for e in getattr(pl, field, None) or ()),
+    }
+    held["episodes"] = frozenset(
+        (s.id, e.season, e.episode) for s in series
+        for e in (getattr(s, "episodes", None) or ()))
+    return held
+
+
+def _keeps_everything(held: Dict[str, frozenset], before: Dict[str, frozenset]) -> bool:
+    """True when nothing of ``before`` is missing from ``held``."""
+    return all(before[key] <= held[key] for key in before)
 
 
 def _playlist_to_cache(pl: Playlist) -> Dict[str, Any]:

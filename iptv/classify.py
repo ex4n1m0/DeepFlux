@@ -217,7 +217,14 @@ def classify(playlist: Playlist, forced: str = "auto") -> Playlist:
             leftover_channels.append(ch)
 
     playlist.channels = leftover_channels
-    playlist.series = list(series_index.values())
+    # What is already in the series list stays: Xtream delivers its sections
+    # apart (live, movies, series) and only the live entries are what this
+    # pass looks at — the movies it delivered are kept as well. This used to
+    # REPLACE the list with what the pass grouped from those entries, so a
+    # source with one live channel lost every series it delivered after the
+    # load (measured with the real loader on 2026-12-13; so since the first
+    # snapshot).
+    playlist.series = playlist.series + list(series_index.values())
     return playlist
 
 

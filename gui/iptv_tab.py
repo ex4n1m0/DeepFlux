@@ -22,6 +22,7 @@ and artwork is lazy-loaded so 50k+ entries stay responsive.
 """
 from __future__ import annotations
 
+import html
 import logging
 import os
 import re
@@ -36,6 +37,9 @@ from PySide6.QtCore import (Qt, QPoint, QTimer, QUrl, Signal, QObject, QSize,
                             QRect, QEvent)
 from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QFontMetrics,
                            QPainter, QPen, QPixmap, QIcon)
+# mightBeRichText lives in QtGui's flavour of the Qt namespace (QtCore's,
+# imported above, does not have it — measured 2026-12-13).
+from PySide6.QtGui import Qt as _QtText
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractItemView,
@@ -95,7 +99,9 @@ from iptv.player import PlayerBackend, create_backend
 from gui.multiview import (
     DEFAULT_LAYOUT, MULTIVIEW_LAYOUTS, MultiViewGrid, build_playback_headers,
 )
-from dlmgr.ffmpeg import StreamRecorder, find_ffmpeg, is_network_stream_url
+from dlmgr.ffmpeg import (
+    StreamRecorder, find_ffmpeg, is_network_stream_url, redact_recording_error,
+)
 from gui.responsive import OverflowRow, ResponsiveRow, shrink_label
 from gui.window_sizing import roomy
 from gui.i18n import tr
@@ -134,6 +140,11 @@ def _episode_filename(series_name: str, ep: Any) -> str:
 def _source_empty_message(source: Any, playlist: Any) -> str:
     """Describe an empty source without guessing for non-Xtream loaders."""
     name = getattr(source, "name", "") or getattr(playlist, "source_id", "source")
+    failed = getattr(playlist, "load_error", "")
+    if failed:
+        # The load itself raised (IPTVManager.load_all_async): neither an
+        # empty source nor a provider that answered.
+        return f"{name}: could not be loaded ({_clip_text(failed, 60)}) — see the log."
     if getattr(source, "kind", "") != "xtream":
         return ("No entries loaded. Check the source URL/credentials in "
                 "Settings → IPTV.")
@@ -350,11 +361,11 @@ class PlayerWidget(QWidget):
         # elide — _elide_now_playing re-fits the text on every resize.
         np_row = QHBoxLayout()
         np_row.setSpacing(10)
-        self.np_title_lbl = QLabel("")
+        self.np_title_lbl = _PlainLabel("")
         self.np_title_lbl.setStyleSheet(scale_qss(
             "color: #ffffff; font-size: 19px; font-weight: 600;"))
         np_row.addWidget(self.np_title_lbl)
-        self.np_sub_lbl = QLabel("")
+        self.np_sub_lbl = _PlainLabel("")
         self.np_sub_lbl.setStyleSheet(scale_qss("color: #ffffff; font-size: 17px;"))
         np_row.addWidget(self.np_sub_lbl)
         np_row.addStretch(1)
@@ -394,7 +405,7 @@ class PlayerWidget(QWidget):
         self.seek.sliderReleased.connect(self._on_seek)
         ctrl.addWidget(self.seek, 1)
 
-        self.time_lbl = QLabel(tr('00:00 / 00:00'))
+        self.time_lbl = _PlainLabel(tr('00:00 / 00:00'))
         self.time_lbl.setStyleSheet(scale_qss("color: #ffffff;"))
         ctrl.addWidget(self.time_lbl)
 
@@ -440,7 +451,7 @@ class PlayerWidget(QWidget):
         self.record_btn.clicked.connect(self._toggle_recording)
         tools.addWidget(self.record_btn)
 
-        self.record_status_lbl = QLabel("")
+        self.record_status_lbl = _PlainLabel("")
         self.record_status_lbl.setStyleSheet(scale_qss("color: #e67e22; font-size: 17px;"))
         self.record_status_lbl.setMaximumWidth(180)
         shrink_label(self.record_status_lbl)  # live text must not grow the window min
@@ -526,20 +537,20 @@ class PlayerWidget(QWidget):
         self.error_overlay.setStyleSheet("background-color: rgba(5,7,12,0.95);")
         el = QVBoxLayout(self.error_overlay)
         el.setSpacing(12)
-        self.error_icon = QLabel(tr('⚠'))
+        self.error_icon = _PlainLabel(tr('⚠'))
         self.error_icon.setStyleSheet(scale_qss("color: #e67e22; font-size: 72px; font-weight: bold;"))
         self.error_icon.setAlignment(Qt.AlignCenter)
         el.addWidget(self.error_icon)
-        self.error_title = QLabel(tr('Stream Unavailable'))
+        self.error_title = _PlainLabel(tr('Stream Unavailable'))
         self.error_title.setStyleSheet(scale_qss("color: #ff6b6b; font-size: 27px; font-weight: bold;"))
         self.error_title.setAlignment(Qt.AlignCenter)
         el.addWidget(self.error_title)
-        self.error_lbl = QLabel("")
+        self.error_lbl = _PlainLabel("")
         self.error_lbl.setStyleSheet(scale_qss("color: #ffffff; font-size: 20px;"))
         self.error_lbl.setAlignment(Qt.AlignCenter)
         self.error_lbl.setWordWrap(True)
         el.addWidget(self.error_lbl)
-        self.error_hint = QLabel("")
+        self.error_hint = _PlainLabel("")
         self.error_hint.setStyleSheet(scale_qss("color: #ffffff; font-size: 18px;"))
         self.error_hint.setAlignment(Qt.AlignCenter)
         self.error_hint.setWordWrap(True)
@@ -581,7 +592,7 @@ class PlayerWidget(QWidget):
         self.loading_overlay = QWidget(self.surface)
         self.loading_overlay.setStyleSheet("background-color: rgba(5,7,12,0.94);")
         ll = QVBoxLayout(self.loading_overlay)
-        self.loading_lbl = QLabel(tr('Opening stream…'))
+        self.loading_lbl = _PlainLabel(tr('Opening stream…'))
         self.loading_lbl.setStyleSheet(scale_qss(
             "color: #ffffff; font-size: 30px; font-weight: bold;"))
         self.loading_lbl.setAlignment(Qt.AlignCenter)
@@ -598,7 +609,7 @@ class PlayerWidget(QWidget):
             "QProgressBar::chunk { background-color: #2a7abf; border-radius: 5px; }")
         )
         ll.addWidget(self.loading_progress, 0, Qt.AlignCenter)
-        self.loading_detail = QLabel("")
+        self.loading_detail = _PlainLabel("")
         self.loading_detail.setStyleSheet(scale_qss("color: #ffffff; font-size: 20px;"))
         self.loading_detail.setAlignment(Qt.AlignCenter)
         ll.addWidget(self.loading_detail)
@@ -612,7 +623,7 @@ class PlayerWidget(QWidget):
         # Mid-playback stall badge: once the startup overlay is gone, a
         # cache starvation pause still needs a visible cue (and feeds the
         # adaptive cache ramp below).
-        self.buffer_badge = QLabel(tr('⏳ Buffering…'), self.surface)
+        self.buffer_badge = _PlainLabel(tr('⏳ Buffering…'), self.surface)
         self.buffer_badge.setAlignment(Qt.AlignCenter)
         self.buffer_badge.setStyleSheet(scale_qss(
             "background-color: rgba(5,7,12,0.82); color: #e67e22; "
@@ -624,7 +635,7 @@ class PlayerWidget(QWidget):
 
         # Pure-fullscreen entry cue: with the control bar gone for good, a
         # brief overlay is the only thing telling the user how to get back.
-        self.pure_hint = QLabel("", self.surface)
+        self.pure_hint = _PlainLabel("", self.surface)
         self.pure_hint.setAlignment(Qt.AlignCenter)
         self.pure_hint.setStyleSheet(scale_qss(
             "background-color: rgba(5,7,12,0.82); color: #ffffff; "
@@ -1079,8 +1090,9 @@ class PlayerWidget(QWidget):
         disambiguates it — the EPG "now" line for live channels, the year for
         movies whose metadata resolved, the raw file name when it differs
         from the display name (folder libraries clean titles). The tooltip
-        keeps the full untruncated text (and the full path for local files)
-        so elision never hides information for good."""
+        keeps the text unelided (and the full path for local files) so
+        elision never hides information for good — cut, like everything
+        painted, at `_PAINT_TEXT_LIMIT`."""
         if item is None:
             return "", "", ""
         name = getattr(item, "display_name", "") or getattr(item, "name", "") or ""
@@ -1116,12 +1128,12 @@ class PlayerWidget(QWidget):
     def _set_now_playing(self, title: str, sub: str = "",
                          tooltip: str = "") -> None:
         """Update the strip; an empty title hides the row entirely."""
-        self._np_title = (title or "").strip()
-        self._np_sub = (sub or "").strip()
+        self._np_title = _paint_text(title).strip()
+        self._np_sub = _paint_text(sub).strip()
         has = bool(self._np_title)
         # Compact PiP keeps its minimal chrome — never re-show the row there.
         visible = has and not self._compact
-        tip = (tooltip or "").strip() or self._np_title
+        tip = _plain_markup(_paint_text(tooltip).strip() or self._np_title)
         self.np_title_lbl.setVisible(visible)
         self.np_sub_lbl.setVisible(visible and bool(self._np_sub))
         if has:
@@ -1313,8 +1325,12 @@ class PlayerWidget(QWidget):
             self.record_btn.setEnabled(True)
             colour = "#7fd1b9"
         self.record_status_lbl.setStyleSheet(scale_qss(f"color: {colour}; font-size: 17px;"))
+        # The text can carry the stream's name: cut like every painted
+        # provider string, and handed to the tooltip as markup that cannot
+        # be anything but what it says.
+        message = _paint_text(message)
         self.record_status_lbl.setText(message)
-        self.record_status_lbl.setToolTip(message)
+        self.record_status_lbl.setToolTip(_plain_markup(message))
         self.record_status_lbl.setVisible(bool(message))
 
     # -- sleep timer ---------------------------------------------------------
@@ -1937,7 +1953,7 @@ class PlayerWidget(QWidget):
         self._retry_count += 1
         logger.info("Auto-retry on %s %d/%d for item %s", reason,
                     self._retry_count, self._MAX_RETRIES,
-                    getattr(self._current_item, "name", "") or "<unnamed>")
+                    _clip_text(getattr(self._current_item, "name", "") or "<unnamed>", 200))
         self.sig_retry.emit(self._retry_count, self._MAX_RETRIES)
         if delay <= 0:
             self._run_scheduled_retry(generation, attempt)
@@ -2010,13 +2026,16 @@ class PlayerWidget(QWidget):
                 "The connection was interrupted. This is usually temporary — retry, or try another source."
         else:
             title, hint = "Playback Error", \
-                msg or "The stream could not be opened. Try again or pick another item."
+                _paint_text(msg) or "The stream could not be opened. Try again or pick another item."
         self.err_stop_all_btn.setVisible(limit_hit)
         self.error_title.setText(title)
         self.error_lbl.setText(hint)
         item_name = getattr(self._current_item, "name", "") or \
             getattr(self._current_item, "display_name", "") if self._current_item else ""
-        self.error_hint.setText(f"Item: {item_name}" if item_name else "")
+        # The overlay appears by itself when a play attempt fails: the name
+        # is a provider string, painted on a word-wrapped label.
+        self.error_hint.setText(
+            f"Item: {_paint_text(item_name)}" if item_name else "")
         self.error_overlay.resize(self.surface.size())
         self.error_overlay.show()
         self.error_overlay.raise_()  # above the native mpv/VLC window
@@ -2218,7 +2237,18 @@ class PlayerWidget(QWidget):
             self._langs_applied_url = ""
             self._apply_preferred_languages()
 
+    def shield_next_double_click(self) -> None:
+        """Ignore double-clicks for one double-click interval: the info view
+        (a child of this widget) just went away under the pointer because a
+        click inside it started playback, and the second click of a
+        double-click lands on the video instead. That is not a request for
+        fullscreen."""
+        self._dblclick_shield_until = (
+            time.monotonic() + QApplication.doubleClickInterval() / 1000.0)
+
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if time.monotonic() < getattr(self, "_dblclick_shield_until", 0.0):
+            return
         self._toggle_fullscreen()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
@@ -2372,9 +2402,9 @@ class _SubtitleSearchDialog(QDialog):
         layout.addLayout(top)
 
         if self._file_path:
-            hint = QLabel(tr('Local file — matched by hash first, title query as fallback.'))
+            hint = _PlainLabel(tr('Local file — matched by hash first, title query as fallback.'))
         else:
-            hint = QLabel(tr('Network stream — title search only.'))
+            hint = _PlainLabel(tr('Network stream — title search only.'))
         hint.setObjectName("hint")
         layout.addWidget(hint)
 
@@ -2386,7 +2416,7 @@ class _SubtitleSearchDialog(QDialog):
         self.table.doubleClicked.connect(lambda _i: self._download_selected())
         layout.addWidget(self.table, 1)
 
-        self.status = QLabel("")
+        self.status = _PlainLabel("")
         self.status.setObjectName("hint")
         layout.addWidget(self.status)
 
@@ -2571,7 +2601,7 @@ def _placeholder_pixmap(name: str = "") -> QPixmap:
     A flat grey box reads as "broken", so channels without artwork get their
     initials on a colour derived from the name — distinct per channel and
     stable across restarts."""
-    text = _initials(name)
+    text = _initials(_paint_text(name))     # a provider string, on the GUI thread
     pm = _PLACEHOLDER_CACHE.get(text)
     if pm is not None:
         _PLACEHOLDER_CACHE.move_to_end(text)
@@ -2937,7 +2967,7 @@ class ContentGrid(QListWidget):
         for row in range(self._populate_pos, end):
             it = items[row]
             name = getattr(it, "name", "") or getattr(it, "display_name", "")
-            li = QListWidgetItem(name)
+            li = QListWidgetItem(_paint_text(name))
             # Shared placeholder: a per-name one here would cost ~300 MB on a
             # 16k-entry section. Real icons are attached near the viewport.
             li.setIcon(neutral)
@@ -2950,7 +2980,7 @@ class ContentGrid(QListWidget):
             t2 = (getattr(it, "display_title", "")
                   or getattr(it, "original_title", ""))
             if t2:
-                li.setData(_TITLE2_ROLE, t2)
+                li.setData(_TITLE2_ROLE, _paint_text(t2))
         self._populate_pos = end
         self.grid_progress.emit(end, self._populate_total)
         if end >= self._populate_total:
@@ -2963,7 +2993,7 @@ class ContentGrid(QListWidget):
         li = self._tiles_by_item.get(id(item))
         if li is None:
             return
-        li.setData(_TITLE2_ROLE, text or "")
+        li.setData(_TITLE2_ROLE, _paint_text(text))
         self.viewport().update()
 
     def is_populating(self) -> bool:
@@ -3521,6 +3551,72 @@ def _clip_text(text: str, limit: int) -> str:
     return text
 
 
+# Provider strings are painted with NO click — tile and row text, the
+# sidebar, the guide lines, the strip over the video. A real name is never
+# this long, and a 4 MB one costs about half a second of GUI time per tile
+# per repaint (measured 2026-12-13): a guide may be 256 MB long, so a hostile
+# provider could freeze the Play tab. Only WHAT IS PAINTED is cut; the entry
+# keeps its text (search, the signature and the cache are untouched).
+_PAINT_TEXT_LIMIT = 500
+
+
+def _paint_text(text: Any) -> str:
+    """A remote string cut to a length painting it can afford. Length only:
+    anything plausible comes back exactly as it was."""
+    text = str(text or "")
+    return text if len(text) <= _PAINT_TEXT_LIMIT else text[:_PAINT_TEXT_LIMIT]
+
+
+# A failure text quotes the request it could not make after "url: " — WITHOUT
+# its scheme on the plain-HTTP lane (no curl library): "Max retries exceeded
+# with url: /live/USER/PASS/1.m3u8?token=…", whichever request failed (the
+# manifest, a redirect target, a rendition playlist), and as it SENT it — a
+# path with a space or a non-ASCII character comes back re-quoted
+# (/l%20ive/…; measured on the library, 2026-12-13); WITH its scheme on that
+# lane's HTTP errors ("403 Client Error: Forbidden for url: http://…"), where
+# the recorder's scheme rule stops at a parenthesis and cannot match a
+# bracketed IPv6 host. So no match against a URL finds it whole: the failure
+# line takes everything after "url: " up to the next space.
+_QUOTED_URL_RE = re.compile(r"url: \S*")
+
+
+# QLabel GUESSES per text whether it is markup (Qt::AutoText), and every
+# string shown here can come from a remote provider. Measured 2026-12-13: a
+# name like <img src='file:///…'> displayed that local image, and a
+# font-size:400pt span asked for a 1599x608 label — in the info view's
+# title, the strip over the video, the status line. (No request leaves the
+# machine for an http image: checked against a local server.) No label in
+# this tab ever meant rich text, so none of them guesses.
+class _PlainLabel(QLabel):
+    def __init__(self, text: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+        self.setTextFormat(Qt.PlainText)
+
+
+def _plain_markup(text: Any) -> str:
+    """Text for the sinks Qt reads as markup with no plain-text switch (the
+    strip's hover tooltip, an Identify candidate's tooltip, the download
+    confirmations). A string that does not look like markup is given as it
+    is — Qt shows it as plain text; one that does is handed over as markup
+    that shows it exactly as it is."""
+    text = str(text or "")
+    if not _QtText.mightBeRichText(text):
+        return text
+    return "<qt>" + html.escape(text).replace("\n", "<br />") + "</qt>"
+
+
+def _local_hhmm(ts: Any) -> str:
+    """"HH:MM" in the system timezone — or "--:--" for a time the platform
+    cannot represent. A broken or hostile guide can carry a programme before
+    1970 or beyond the calendar: ``time.localtime`` then raises (OSError on
+    Windows for negative values, OverflowError/ValueError for huge ones), and
+    it used to take the Play click and the channel info view down with it."""
+    try:
+        return time.strftime('%H:%M', time.localtime(ts))
+    except (TypeError, OverflowError, OSError, ValueError):
+        return "--:--"
+
+
 def _fmt_prog(title: str, start: int, end: int) -> str:
     """'14:30–16:00 Title' — programme times in the SYSTEM local timezone.
 
@@ -3529,9 +3625,9 @@ def _fmt_prog(title: str, start: int, end: int) -> str:
     setting to manage."""
     if not title:
         return ""
+    title = _paint_text(title)   # a guide title is remote, and tiles paint it with no click
     if start and end:
-        return (f"{time.strftime('%H:%M', time.localtime(start))}–"
-                f"{time.strftime('%H:%M', time.localtime(end))}  {title}")
+        return f"{_local_hhmm(start)}–{_local_hhmm(end)}  {title}"
     return title
 
 
@@ -3620,8 +3716,8 @@ class ContentList(QTableWidget):
         for r in range(self._populate_pos, end):
             it = self._items[r]
             name = getattr(it, "name", "") or getattr(it, "display_name", "")
-            self.setItem(r, 0, QTableWidgetItem(name))
-            self.setItem(r, 1, QTableWidgetItem(getattr(it, "group", "")))
+            self.setItem(r, 0, QTableWidgetItem(_paint_text(name)))
+            self.setItem(r, 1, QTableWidgetItem(_paint_text(getattr(it, "group", ""))))
             self.setItem(r, 2, QTableWidgetItem(""))
             self.item(r, 0).setData(Qt.UserRole, it)
         self._populate_pos = end
@@ -3666,7 +3762,9 @@ class ContentList(QTableWidget):
             it = name_item.data(Qt.UserRole)
             if isinstance(it, Channel) and (it.tvg_id or it.name):
                 now = _fmt_now_title(self._manager.epg_now_next_for(it.tvg_id, it.name))
-                if now and now != now_item.text():
+                if now != now_item.text():
+                    # An empty answer clears too (the grid's rule): a programme
+                    # that ended used to leave its old "Now: …" on the row.
                     now_item.setText(now)
 
     def _on_activate(self, item: QTableWidgetItem) -> None:
@@ -3947,7 +4045,7 @@ class DetailPanel(QScrollArea):
         header = QHBoxLayout(self._header)
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
-        self.title = QLabel("")
+        self.title = _PlainLabel("")
         self.title.setStyleSheet(scale_qss("color: #ffffff; font-size: 27px; font-weight: 700;"))
         self.title.setWordWrap(True)
         header.addWidget(self.title, 1)
@@ -4031,7 +4129,7 @@ class DetailPanel(QScrollArea):
         # same themed color, smaller size + normal weight — the EPG-line
         # dimming idiom is painted-only in this codebase, QSS text sources
         # stay #ffffff per test_font_scale's pure-white rule).
-        self.subtitle = QLabel("")
+        self.subtitle = _PlainLabel("")
         self.subtitle.setStyleSheet(scale_qss(
             "color: #ffffff; font-size: 16px; font-weight: 400;"))
         self.subtitle.setWordWrap(True)
@@ -4062,7 +4160,7 @@ class DetailPanel(QScrollArea):
         self._identify_results.setMaximumHeight(260)
         self._identify_results.itemClicked.connect(self._on_pick_candidate)
         idv.addWidget(self._identify_results)
-        self._identify_status = QLabel("")
+        self._identify_status = _PlainLabel("")
         self._identify_status.setStyleSheet(scale_qss(
             "color: #ffffff; font-size: 15px; font-weight: 400;"))
         shrink_label(self._identify_status)
@@ -4074,12 +4172,12 @@ class DetailPanel(QScrollArea):
         self._thumb_rows: Dict[str, List[QListWidgetItem]] = {}
         self._translate_for = 0         # id(item) a translation is running for
 
-        self.meta_lbl = QLabel("")
+        self.meta_lbl = _PlainLabel("")
         self.meta_lbl.setStyleSheet(scale_qss("color: #ffffff; font-size: 18px;"))
         self.meta_lbl.setWordWrap(True)
         self._layout.addWidget(self.meta_lbl)
 
-        self.backdrop = QLabel("")
+        self.backdrop = _PlainLabel("")
         self.backdrop.setMinimumHeight(220)
         # The wide layout bounds the label; this is its unbounded default.
         self._backdrop_max = self.backdrop.maximumSize()
@@ -4091,7 +4189,7 @@ class DetailPanel(QScrollArea):
         self.backdrop.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._layout.addWidget(self.backdrop)
 
-        self.synopsis = QLabel("")
+        self.synopsis = _PlainLabel("")
         self.synopsis.setStyleSheet(scale_qss("color: #ffffff; font-size: 20px;"))
         self.synopsis.setWordWrap(True)
         self._layout.addWidget(self.synopsis)
@@ -4103,7 +4201,7 @@ class DetailPanel(QScrollArea):
         self._layout.addWidget(self.still, 100)
         self.still.hide()
 
-        self.episodes_label = QLabel(tr('Episodes'))
+        self.episodes_label = _PlainLabel(tr('Episodes'))
         self.episodes_label.setObjectName("section_label")
         self._layout.addWidget(self.episodes_label)
         self.episodes_label.hide()
@@ -4140,16 +4238,18 @@ class DetailPanel(QScrollArea):
         # previous item's metadata/artwork to the newly shown one.
         self._expected_meta_key = ""
         self._expected_artwork_url = ""
+        self._dead_pictures: set = set()   # picture URLs that failed for the item on show
 
     def show_item(self, item: Any) -> None:
         self._current = item
+        self._dead_pictures = set()
         self._artwork_pm = None
         self._placeholder_pm = None
         self.show()  # panel starts hidden until something is actually selected
         if isinstance(item, Channel):
             self._show_channel(item)
             return
-        self.title.setText(getattr(item, "name", ""))
+        self.title.setText(_paint_text(getattr(item, "name", "")))
         year = getattr(item, "year", "") or extract_year(getattr(item, "name", ""))
         rating = getattr(item, "rating", 0.0)
         genres = getattr(item, "genres", []) or []
@@ -4192,6 +4292,9 @@ class DetailPanel(QScrollArea):
         # keeps that room for its episode list.
         picture, still = _picture_urls(item)
         self._expected_artwork_url = picture
+        # "Loading…" even with no picture URL yet — the metadata lookup below
+        # may still bring one. _apply_metadata ends the state when the lookup
+        # answers without a picture (it used to sit on "Loading…" forever).
         self._set_backdrop_state(tr('Loading artwork…'))
         self._scale_backdrop()  # wide layout: a text state gets a modest box
         if picture:
@@ -4204,6 +4307,7 @@ class DetailPanel(QScrollArea):
             self.download_btn.setToolTip(
                 tr('Download every episode (asks for confirmation first)'))
             self.download_btn.show()
+            self.episodes_label.setText(tr('Episodes'))  # a channel's guide leaves "Upcoming…" here
             self.episodes_label.show()
             self.episodes.show()
             self.episodes.clear()
@@ -4214,7 +4318,8 @@ class DetailPanel(QScrollArea):
                 hdr.setFlags(Qt.NoItemFlags)
                 self.episodes.addItem(hdr)
                 for ep in item.episodes_for(s):
-                    li = QListWidgetItem(f"S{ep.season:02d}E{ep.episode:02d}  {ep.title or ep.name}")
+                    li = QListWidgetItem(
+                        f"S{ep.season:02d}E{ep.episode:02d}  {_paint_text(ep.title or ep.name)}")
                     li.setData(Qt.UserRole, ep)
                     li.setData(Qt.UserRole + 1, s)
                     self.episodes.addItem(li)
@@ -4242,7 +4347,7 @@ class DetailPanel(QScrollArea):
         directly (ch.epg_now/epg_next were designed as item attributes but
         nothing ever populated them — the read was blank forever before the
         fix). Shows Now (with elapsed %), Next, and the next 24 h schedule."""
-        self.title.setText(ch.display_name)
+        self.title.setText(_paint_text(ch.display_name))
         guide = self._manager.epg_guide_for(getattr(ch, "tvg_id", ""),
                                             getattr(ch, "name", ""))
         if not isinstance(guide, dict):
@@ -4262,7 +4367,7 @@ class DetailPanel(QScrollArea):
             parts.append("Next: " + _fmt_prog(nn["next"],
                                               nn.get("next_start") or 0,
                                               nn.get("next_end") or 0))
-        self.meta_lbl.setText(ch.group or "Live TV")
+        self.meta_lbl.setText(_paint_text(ch.group) or "Live TV")
         # Channels have no catalogue identity — hide the Identify/Translate
         # lane and the subtitle line entirely for this view.
         self.identify_btn.hide()
@@ -4287,7 +4392,7 @@ class DetailPanel(QScrollArea):
             self.episodes_label.setText(tr('Upcoming — next 24 h'))
             for r in rows:
                 li = QListWidgetItem(
-                    f"{time.strftime('%H:%M', time.localtime(r['start']))}  {r['title']}")
+                    f"{_local_hhmm(r['start'])}  {_paint_text(r['title'])}")
                 # Guide rows are display-only — clicking must not "play" them.
                 li.setFlags(li.flags() & ~Qt.ItemIsSelectable)
                 li.setData(Qt.UserRole, None)
@@ -4332,13 +4437,41 @@ class DetailPanel(QScrollArea):
         # Don't leave the panel stuck on "Loading…" when the URL is dead.
         if url != self._expected_artwork_url:
             return
+        self._dead_pictures.add(url)
         name = getattr(self._current, "name", "") or getattr(self._current, "display_name", "")
         if isinstance(self._current, Channel):
             self._placeholder_pm = _placeholder_pixmap(name)
             self._set_backdrop_state("", self._placeholder_pm)
         else:
-            self.backdrop.setText(tr('No artwork available'))
+            # A dead poster is no poster: the entry's own still (else its
+            # logo) is the picture again — fetched for that, and no longer a
+            # second image. (It used to come back by accident: left stored
+            # for rescaling, as the picture AND in the still slot.) Every URL
+            # is tried once, so a dead fallback cannot loop.
+            fallback = self._fallback_picture()
+            if fallback:
+                self._expected_artwork_url = fallback
+                self._artwork_pm = None
+                self._set_backdrop_state(tr('Loading artwork…'))
+                self._show_still("")  # it is the picture now
+                self._manager.fetch_artwork(fallback, self._on_artwork)
+            else:
+                self._set_backdrop_state(tr('No artwork available'))
         self._scale_backdrop()  # wide layout: re-fit the box to what is shown now
+
+    def _fallback_picture(self) -> str:
+        """What becomes the picture now that the poster turned out dead: the
+        entry's still, else its logo — whichever has not failed too."""
+        item = self._current
+        candidates = [(getattr(item, "backdrop", "") or "").strip()]
+        if not getattr(item, "override_code", ""):
+            # The logo belongs to the playlist title an Identify pick declared
+            # wrong — it is never a picture for the picked film.
+            candidates.append((getattr(item, "logo", "") or "").strip())
+        for candidate in candidates:
+            if candidate and candidate not in self._dead_pictures:
+                return candidate
+        return ""
 
     def _show_still(self, url: str) -> None:
         """The secondary picture (a still): hidden, or fetched for the slot
@@ -4374,9 +4507,11 @@ class DetailPanel(QScrollArea):
         if url != self._expected_artwork_url:
             return
         pm = QPixmap(path)
-        if not pm.isNull():
-            self._artwork_pm = pm  # keep the full-res for rescaling on resize
-            self._scale_backdrop()
+        if pm.isNull():
+            self._on_artwork_gone(url)   # downloaded, but not an image
+            return
+        self._artwork_pm = pm  # keep the full-res for rescaling on resize
+        self._scale_backdrop()
 
     def _scale_backdrop(self) -> None:
         """Rescale the stored artwork to fit the panel, preserving aspect ratio.
@@ -4424,6 +4559,13 @@ class DetailPanel(QScrollArea):
             return  # a resize during the base class constructor
         self._apply_layout_mode()
         self._scale_backdrop()
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        # The view is a child of the player, whose double-click toggles
+        # fullscreen. One that no child here handled (a word of the synopsis,
+        # the poster, empty space) must stay here — it used to bubble up and
+        # switch the window, which folded the view away too.
+        event.accept()
 
     def _apply_layout_mode(self) -> None:
         """Wide panel: POSTER | TEXT. Narrow panel: one column — the artwork
@@ -4543,7 +4685,12 @@ class DetailPanel(QScrollArea):
             # The grid tile is still showing a placeholder — hand it the URL
             # instead of making the user rebuild the section to see it.
             self.artwork_found.emit(self._current, meta["poster"])
-        if meta.get("backdrop") and not getattr(self._current, "backdrop", ""):
+        # An Identify pick means the playlist title named ANOTHER film: the
+        # automatic lookup — still by that title — must not add its still
+        # under the picked cover. (A translation alone is not a pick: it
+        # carries no code.)
+        if (meta.get("backdrop") and not getattr(self._current, "backdrop", "")
+                and not getattr(self._current, "override_code", "")):
             self._current.backdrop = meta["backdrop"]
         year = getattr(self._current, "year", "")
         rating = getattr(self._current, "rating", 0.0)
@@ -4557,11 +4704,30 @@ class DetailPanel(QScrollArea):
         # still empty and with the still first in line — so a poster that was
         # still downloading got dropped for the still.
         picture, still = _picture_urls(self._current)
+        if still in self._dead_pictures:
+            still = ""      # tried once already: never requested again
+        if picture in self._dead_pictures:
+            # The poster is known dead: whatever took its place (the still, the
+            # logo) stays THE picture — it is not requested again, and it is
+            # not shown a second time in the still slot. A still the lookup
+            # brings now is shown beside that picture — or becomes THE picture
+            # when nothing had replaced the poster.
+            if self._expected_artwork_url in self._dead_pictures:
+                picture, still = still, ""
+            else:
+                picture = ""
+                if still == self._expected_artwork_url:
+                    still = ""
         if picture and picture != self._expected_artwork_url:
             self._expected_artwork_url = picture
             self._set_backdrop_state(tr('Loading artwork…'))
+            self._artwork_pm = None  # the still that was the picture must not come back
             self._scale_backdrop()
             self._manager.fetch_artwork(picture, self._on_artwork)
+        elif not self._expected_artwork_url:
+            # The lookup answered and brought no picture: nothing is loading.
+            self._set_backdrop_state(tr('No artwork available'))
+            self._scale_backdrop()
         self._show_still("" if isinstance(self._current, Series) else still)
 
     # -- Identify (manual metadata match) + AI translate --------------------
@@ -4604,7 +4770,7 @@ class DetailPanel(QScrollArea):
                      + (f"  {mins // 60}m" if mins else ""))
             li = QListWidgetItem(label)
             li.setData(Qt.UserRole, cand)
-            li.setToolTip(_clip_text(cand.get("title") or "", 200))
+            li.setToolTip(_plain_markup(_clip_text(cand.get("title") or "", 200)))
             self._identify_results.addItem(li)
             thumb = cand.get("poster") or ""
             if thumb:
@@ -4845,13 +5011,18 @@ class IPTVTab(QWidget):
         # publish skips both rebuilds — the double populate (cache copy +
         # fresh copy) was a full 74k-row GUI freeze twice per refresh.
         self._shown_playlist_sig = ""
+        self._shown_playlist: Any = None   # the VERY objects the grid shows
         self._sidebar_sigs: Dict[str, str] = {}
+        self._sidebar_sources: List[tuple] = []   # (id, name) of the sources the tree was built from, in order
         # Sources still loading (drives the load progress bar's visibility
         # together with the chunked grid-build stage).
         self._sources_loading = False
         # Monotonic guard so a slow search_async result never overwrites a
         # newer query's results.
         self._search_seq = 0
+        self._results_shown = False       # the pane shows search RESULTS, not a section
+        self._status_before_search = ""   # what the status line said before the last search
+        self._search_status_seq = None    # … and which search its "Searching…" belongs to
         # Folder-scoped search: the tree key of the last node the user actually
         # entered (source/section/category/year/bulk). When the scope toggle is
         # on, the search box filters only the items under this node.
@@ -4886,7 +5057,7 @@ class IPTVTab(QWidget):
         self._source_combo = QComboBox()
         self._source_combo.setMinimumWidth(180)
         self._source_combo.currentTextChanged.connect(self._on_source_changed)
-        toolbar.addWidget(QLabel(tr('Source:')))
+        toolbar.addWidget(_PlainLabel(tr('Source:')))
         toolbar.addWidget(self._source_combo)
 
         self._refresh_btn = QPushButton(tr('⟳'))
@@ -4956,7 +5127,7 @@ class IPTVTab(QWidget):
         sb_layout.setContentsMargins(0, 0, 0, 0)
         group_row = QHBoxLayout()
         group_row.setContentsMargins(4, 2, 4, 2)
-        group_row.addWidget(QLabel(tr('Group:')))
+        group_row.addWidget(_PlainLabel(tr('Group:')))
         self._group_combo = QComboBox()
         self._group_combo.addItem(tr('Categories'), "category")
         self._group_combo.addItem(tr('Years'), "year")
@@ -4980,7 +5151,7 @@ class IPTVTab(QWidget):
         # Content area: just the stacked grid/list. The detail/metadata panel
         # is no longer wedged under the grid (which used to squeeze the other
         # posters) — it now floats as a separate zone over the player pane and
-        # hides as soon as playback starts (see _play_item / _layout_detail).
+        # hides as soon as playback starts (see _hide_detail_for_playback).
         content = QWidget()
         cl_layout = QVBoxLayout(content)
         cl_layout.setContentsMargins(0, 0, 0, 0)
@@ -5039,6 +5210,7 @@ class IPTVTab(QWidget):
         self._detail.setParent(self._player)
         self._detail.hide()
         self._player.video_stack.installEventFilter(self)
+        self._player.mv_btn.toggled.connect(self._on_multiview_shown)
         # Content needs enough width for a 3×3 poster grid; the player pane
         # gets the remainder. Sidebar stays narrow (tree only).
         splitter.setStretchFactor(0, 1)
@@ -5076,7 +5248,7 @@ class IPTVTab(QWidget):
         self._status_w = QWidget()
         status = QHBoxLayout(self._status_w)
         status.setContentsMargins(0, 0, 0, 0)
-        self._status_lbl = QLabel(tr('Ready'))
+        self._status_lbl = _PlainLabel(tr('Ready'))
         self._status_lbl.setStyleSheet(scale_qss("color: #ffffff; font-size: 17px;"))
         status.addWidget(self._status_lbl)
         status.addStretch()
@@ -5175,18 +5347,26 @@ class IPTVTab(QWidget):
         loaded = set(self._manager.loaded_source_ids())
         enabled = [s for s in self._manager.sources if s.enabled]
         remaining = [s for s in enabled if s.id not in loaded]
+        # Disabled or deleted while its load was in flight: the loading state
+        # below is still brought in step (this may be the last source that was
+        # loading), but nothing of it goes on show and it never takes the
+        # pane back.
+        on_show = any(s.id == pl.source_id for s in enabled)
         stale_note = ""
         if getattr(pl, "stale", False):
             # Refresh failed; the manager kept the previous cached copy.
             stale_note = " (refresh failed — showing cached data)"
         if remaining:
-            source = next((s for s in enabled if s.id == pl.source_id), None)
-            if source is not None and (pl.total == 0 or getattr(pl, "error", None)):
-                prefix = _source_empty_message(source, pl)
+            if on_show:
+                source = next(s for s in enabled if s.id == pl.source_id)
+                if pl.total == 0 or getattr(pl, "error", None):
+                    prefix = _source_empty_message(source, pl)
+                else:
+                    prefix = (f"Loaded {pl.total} entries from "
+                              f"{self._source_name(pl.source_id)}{stale_note}")
+                self._set_status(f"{prefix} — {len(remaining)} source(s) still loading…")
             else:
-                prefix = (f"Loaded {pl.total} entries from "
-                          f"{self._source_name(pl.source_id)}{stale_note}")
-            self._set_status(f"{prefix} — {len(remaining)} source(s) still loading…")
+                self._set_status(f"{len(remaining)} source(s) still loading…")
         else:
             self._sources_loading = False
             # The grid may still be draining its chunked build — its stage
@@ -5208,7 +5388,11 @@ class IPTVTab(QWidget):
                     message = _source_empty_message(source, p)
                     if message not in empty_messages:
                         empty_messages.append(message)
-            if total == 0:
+            if not enabled:
+                # The publish that ended the sweep belonged to a source that
+                # was removed meanwhile: the line must say what is true now.
+                self._set_status("No source configured. Open Settings → IPTV to add one.")
+            elif total == 0:
                 self._set_status("; ".join(empty_messages) if empty_messages else
                                  "No entries loaded. Check the source URL/credentials "
                                  "in Settings → IPTV.")
@@ -5222,25 +5406,66 @@ class IPTVTab(QWidget):
                 suffix = f" — {'; '.join(notes)}" if notes else ""
                 self._set_status(f"Loaded {total} entries from "
                                  f"{len(enabled)} source(s){suffix}")
-        # First source to arrive becomes the visible one.
+        if not on_show:
+            return
+        # The first source WITH CONTENT becomes the visible one. A failed or
+        # empty one must not claim the pane and leave it empty while later
+        # sources load (the status line carries its failure either way).
         first = not self._current_source_id
-        if first and pl.source_id:
-            self._current_source_id = pl.source_id
-            self._sync_source_combo(pl.source_id)
+        if first:
+            first = bool(ok and pl.total > 0 and pl.source_id)
+            if first:
+                self._current_source_id = pl.source_id
+                # Search and the "current" playlist follow the source on show
+                # (after a removal they still pointed at the removed one).
+                self._manager.set_active_source(pl.source_id)
+                self._sync_source_combo(pl.source_id)
         # Byte-identical republish (cache copy then unchanged fresh copy —
         # the common refresh case): skip BOTH the sidebar rebuild and the
         # grid rebuild. The double populate was two full 74k-row GUI freezes
         # per refresh for content that didn't change.
         sig = getattr(pl, "signature", "")
-        unchanged = bool(sig) and not first and sig == self._sidebar_sigs.get(pl.source_id)
-        if unchanged and (pl.source_id != self._current_source_id
-                          or sig == self._shown_playlist_sig):
+        # WHICH sources exist, under which name and in which order, is part of
+        # the tree too. The skip is keyed per source, so a source that was
+        # disabled, deleted, moved or renamed used to stay in the tree — or
+        # stay missing — until some OTHER source's content changed (review of
+        # the 10.0 hotfix).
+        sources_now = [(s.id, s.name) for s in enabled]
+        listing_changed = sources_now != self._sidebar_sources
+        same_content = (bool(sig) and not first
+                        and sig == self._sidebar_sigs.get(pl.source_id))
+        unchanged = same_content and not listing_changed
+        # The grid may skip a rebuild only for the VERY objects it shows: a
+        # new object generation with equal content would leave it bound to
+        # objects the manager no longer serves (the manager keeps the live
+        # objects on identical content — this is the belt to that brace).
+        same_objects = (sig == self._shown_playlist_sig
+                        and pl is self._shown_playlist)
+        if unchanged and (pl.source_id != self._current_source_id or same_objects):
             return
         self._sidebar_sigs[pl.source_id] = sig
-        self._rebuild_sidebar(changed=pl.source_id)
+        if listing_changed:
+            self._rebuild_sidebar()      # a source was added, removed, moved or renamed: every node
+        else:
+            self._rebuild_sidebar(changed=pl.source_id)
         if first or pl.source_id == self._current_source_id:
+            if same_content and same_objects:
+                return                   # only the tree changed: the grid shows these very objects
+            # A search still in flight was computed on the objects shown
+            # BEFORE this publish; its late answer would rebind the grid to
+            # them — objects the manager no longer serves (review of the 10.0
+            # hotfix). `_show_section` is what spends it.
+            results_were_shown = self._results_shown
             self._show_section(self._current_section, self._current_category,
                                self._current_source_id, year=self._current_year)
+            query = self._search.text().strip()
+            if query and results_were_shown:
+                # The pane showed the RESULTS of the query in the box: run it
+                # again on the new objects — the view was just replaced by
+                # the unfiltered section. A query left in the box while the
+                # user moved on to a folder stays where it is: the folder is
+                # what is on show.
+                self._on_search(query)
 
     def _source_name(self, source_id: str) -> str:
         for s in self._manager.sources:
@@ -5293,7 +5518,7 @@ class IPTVTab(QWidget):
         pass
 
     def _on_player_error(self, msg: str) -> None:
-        self._set_status(f"Player error: {msg}")
+        self._set_status(f"Player error: {_paint_text(msg)}")
         self._grid.set_loading_item(None)
 
     def _on_streams_closed(self) -> None:
@@ -5479,6 +5704,12 @@ class IPTVTab(QWidget):
         # With a single source the extra level is pure friction — expand it.
         only_one = len(sources) == 1
         ids = [s.id for s in sources]
+        # What the tree was built from — the unchanged-content skip in
+        # _on_load_done compares against it — and no skip record of a source
+        # that is gone (it would match that source forever once re-enabled).
+        self._sidebar_sources = [(s.id, s.name) for s in sources]
+        for sid in [s for s in self._sidebar_sigs if s not in ids]:
+            del self._sidebar_sigs[sid]
 
         if changed in ids and self._tree_top_level_ids() == ids:
             # In-place swap: same sources in the same order, one of them new.
@@ -5539,7 +5770,7 @@ class IPTVTab(QWidget):
                 year_map = (self._manager.years_by_category(sid, src.id)
                             if by_year else {})
                 for cat in self._manager.categories_for(sid, src.id):
-                    child = QTreeWidgetItem([f"{cat.name} ({cat.count})"])
+                    child = QTreeWidgetItem([f"{_paint_text(cat.name)} ({cat.count})"])
                     child.setData(0, Qt.UserRole, (src.id, sid, cat.name))
                     sec.addChild(child)
                     if by_year:
@@ -5711,6 +5942,13 @@ class IPTVTab(QWidget):
                       source_id: Optional[str] = None, year: str = "",
                       bulk: int = 0) -> None:
         source_id = source_id or self._current_source_id or None
+        # A section (a folder, a source) is on show now — not search results,
+        # and not the answer of a search that is still running: it was
+        # started for the view before this one, and used to land on top of
+        # the folder the user had just opened (a tree, dropdown or chip
+        # click spent nothing; only a publish did).
+        self._search_seq += 1
+        self._results_shown = False
         if section == SECTION_FAVORITES:
             items = self._manager.favorites(source_id)
         elif section == SECTION_RECENT:
@@ -5735,8 +5973,10 @@ class IPTVTab(QWidget):
             pl = self._manager.playlist_for(source_id) if source_id else \
                 self._manager.current_playlist()
             self._shown_playlist_sig = getattr(pl, "signature", "") if pl else ""
+            self._shown_playlist = pl if pl else None
         except Exception:
             self._shown_playlist_sig = ""
+            self._shown_playlist = None
 
     def _set_content_items(self, items: List[Any]) -> None:
         """Populate only the visible view; the hidden one is filled lazily on
@@ -5810,6 +6050,7 @@ class IPTVTab(QWidget):
             q = text.lower()
             hits = [i for i in self._scope_items() if self._matches_query(i, q)]
             self._set_content_items(hits)
+            self._results_shown = True
             self._set_status(
                 f"{len(hits)} match(es) in {self._scope_label or 'folder'}")
             return
@@ -5817,6 +6058,19 @@ class IPTVTab(QWidget):
         # linear pass is 100-300 ms) — run it off the GUI thread; the result
         # is marshalled back via _signals.search_done.
         seq = self._search_seq
+        # The pane is about to show the RESULTS of the query in the box. A
+        # publish that lands while they are still being computed spends
+        # this search, and must run the query again — not leave the box
+        # holding it over the unfiltered section until the text is edited
+        # (follow-up review of the 10.0 hotfix).
+        self._results_shown = True
+        # What the line said before, and which search its "Searching…"
+        # belongs to: a search that is spent before it answers (a folder was
+        # opened, the box cleared, a publish landed) must not leave the line
+        # saying so for good — nothing else writes it (review of round 6).
+        if self._status_lbl.text() != tr("Searching…"):
+            self._status_before_search = self._status_lbl.text()
+        self._search_status_seq = seq
         self._set_status(tr("Searching…"))
         self._manager.search_async(
             text, lambda results: self._signals.search_done.emit((seq, results)))
@@ -5824,11 +6078,21 @@ class IPTVTab(QWidget):
     def _on_search_results(self, payload: tuple) -> None:
         seq, results = payload
         if seq != self._search_seq:
-            return  # a newer query superseded this one
+            # A newer query superseded this one — or a folder was opened,
+            # the box cleared, a publish landed. Only in the latter cases
+            # has nothing else written the line since: put back what it said
+            # before this search. A newer search's own "Searching…" stays.
+            if (getattr(self, "_search_status_seq", None) == seq
+                    and self._status_lbl.text() == tr("Searching…")):
+                self._set_status(self._status_before_search)
+            return
         items: List[Any] = []
         for section in (SECTION_LIVE, SECTION_MOVIES, SECTION_SERIES):
             items.extend((results or {}).get(section, []))
         self._set_content_items(items)
+        # (no flag here: it was set when this search started, and nothing
+        # since could have cleared it — a newer search, a publish, a folder,
+        # a cleared box all spend the answer first)
         self._set_status(f"{len(items)} match(es)")
 
     @staticmethod
@@ -5939,12 +6203,31 @@ class IPTVTab(QWidget):
                 return
         super().keyPressEvent(event)
 
+    def _hide_detail_for_playback(self) -> None:
+        """Starting playback hands the picture area back — from ANY entry
+        point: Play in the tab or inside the view, Open Media File, a
+        torrent, a web stream from the browser, drag-and-drop, the agent.
+        The fullscreen note goes with it: a view that was open when
+        fullscreen (or compact mode) began must not come back over the video
+        when it ends."""
+        was_up = self._detail.isVisible()
+        self._detail_was_visible = False
+        self._detail.hide()
+        if was_up:
+            # The view vanished under the pointer; see shield_next_double_click.
+            self._player.shield_next_double_click()
+
+    def _on_multiview_shown(self, on: bool) -> None:
+        # ▦ shows the tile grid in this same picture area: the view gives way.
+        if on:
+            self._hide_detail_for_playback()
+
     def _play_item(self, item: Any) -> None:
         # The info view is a separate zone over the player — starting playback
         # hands the whole picture area back, so the view goes away first.
-        self._detail.hide()
+        self._hide_detail_for_playback()
         name = getattr(item, "name", "") or getattr(item, "display_name", "")
-        status = f"Loading {name}…" if name else "Loading stream…"
+        status = f"Loading {_paint_text(name)}…" if name else "Loading stream…"
         if isinstance(item, Channel):
             # Show what's actually on: "Loading CNN… — 18:30–19:00  News Hour".
             now_line = _fmt_now_title(self._manager.epg_now_next_for(
@@ -5978,6 +6261,7 @@ class IPTVTab(QWidget):
         if not os.path.isfile(path):
             self._set_status(f"File not found: {path}")
             return
+        self._hide_detail_for_playback()
         ch = Channel(id=path, name=os.path.basename(path), url=path, section=SECTION_MOVIES)
         self._player.play(ch)
         self._set_status(f"Playing {os.path.basename(path)}")
@@ -5990,11 +6274,12 @@ class IPTVTab(QWidget):
         HTML5-unplayable videos."""
         if not url:
             return
+        self._hide_detail_for_playback()
         name = title or url.rstrip("/").rsplit("/", 1)[-1] or "Web stream"
         ch = Channel(id=url, name=name, url=url, section=SECTION_MOVIES,
                      extra={"headers": dict(headers or {})})
         self._player.play(ch)
-        self._set_status(f"Playing {name}")
+        self._set_status(f"Playing {_paint_text(name)}")
 
     # -- settings hook (wired by MainWindow) ---------------------------------
     @property
@@ -6036,14 +6321,14 @@ class IPTVTab(QWidget):
         if isinstance(item, Series):
             episodes = list(item.episodes)
             if not episodes:
-                self._set_status(f"No episodes listed for {item.name}")
+                self._set_status(f"No episodes listed for {_paint_text(item.name)}")
                 return
             folder = os.path.join(self._download_root(),
                                   _safe_folder_name(item.name))
             ans = QMessageBox.question(
                 self, tr('Download Series'),
-                f"Download all {len(episodes)} episodes of\n\"{item.name}\"?\n\n"
-                f"Files go to:\n{folder}",
+                _plain_markup(f"Download all {len(episodes)} episodes of\n\"{_paint_text(item.name)}\"?\n\n"
+                               f"Files go to:\n{folder}"),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if ans != QMessageBox.Yes:
                 return
@@ -6063,8 +6348,8 @@ class IPTVTab(QWidget):
                               _safe_folder_name(series.name))
         ans = QMessageBox.question(
             self, tr('Download Season'),
-            f"Download all {len(episodes)} episodes of "
-            f"{series.name} Season {season:02d}?\n\nFiles go to:\n{folder}",
+            _plain_markup(f"Download all {len(episodes)} episodes of "
+                          f"{_paint_text(series.name)} Season {season:02d}?\n\nFiles go to:\n{folder}"),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if ans != QMessageBox.Yes:
             return
@@ -6109,22 +6394,57 @@ class IPTVTab(QWidget):
         self._set_status(
             f"Queuing {total} VOD download{'s' if not single else ''}…")
 
+        def _failed(text: str) -> str:
+            """A failure as the STATUS LINE may say it. No stream URL: they
+            carry the provider's credentials (an Xtream one is
+            http://host/series/USER/PASS/…), and a connection error quotes
+            the request it could not make — after "url: ", without its
+            scheme ("Max retries exceeded with url: /live/USER/PASS/1.m3u8")
+            or with it ("403 Client Error: Forbidden for url: http://…"),
+            whichever request failed and as it sent it. So everything after
+            "url: " goes whole, FIRST (`_QUOTED_URL_RE`): the recorder's
+            scheme rule stops at a parenthesis, cannot match a bracketed
+            IPv6 host and would leave the tail of such a URL; it still
+            takes every other URL that carries its scheme. Two
+            substitutions on a string and nothing more: this runs inside
+            the except handler too, where a raise would kill the worker
+            over a line that says "Queuing…" for good (narrow reviews of
+            round 6 — an earlier version split the entry's URL to match its
+            path, and an unbalanced "[" in a provider's URL raised). The
+            log keeps the message (security reviews of round 6)."""
+            out = _QUOTED_URL_RE.sub("url: <stream URL>", text)
+            return redact_recording_error(out)
+
         def _worker() -> None:
             queued = 0
             failures: List[str] = []
             for entry in entries:
-                url = (getattr(entry, "url", "") or "").strip()
+                # What the line says of an entry whose name cannot be worked
+                # out below — or that has no URL to offer: its own name, or
+                # its series' — never a nameless "…failed: : reason".
+                title = str(getattr(entry, "title", "") or getattr(entry, "name", "")
+                            or base_name)
+                # A URL that is missing or not a string at all (a hand-edited
+                # cache) is one failed download that says so: the engine would
+                # queue "123" and fail on it later — and .strip() on it used
+                # to kill the worker in silence.
+                raw = getattr(entry, "url", "")
+                url = raw.strip() if isinstance(raw, str) else ""
                 if not url:
-                    failures.append(getattr(entry, "name", "") or "no url")
+                    failures.append(f"{title}: no url")
                     continue
-                if is_series:
-                    title = _episode_filename(base_name, entry)
-                    save_path = os.path.join(series_dir, "")
-                else:
-                    title = (getattr(entry, "name", "") or
-                             getattr(entry, "display_name", "") or "vod")
-                    save_path = ""
                 try:
+                    # The title is worked out IN here: an entry the batch
+                    # cannot even name (a corrupt season number) is one
+                    # failed download — not a worker that dies in silence
+                    # over a line that says "Queuing…" for good.
+                    if is_series:
+                        title = _episode_filename(base_name, entry)
+                        save_path = os.path.join(series_dir, "")
+                    else:
+                        title = (getattr(entry, "name", "") or
+                                 getattr(entry, "display_name", "") or "vod")
+                        save_path = ""
                     low = url.lower().split("?", 1)[0]
                     if low.endswith((".m3u8", ".mpd")):
                         job = engine.add_stream_job(
@@ -6135,20 +6455,29 @@ class IPTVTab(QWidget):
                             url=url, filename=title, save_path=save_path,
                             headers=headers, referrer=referrer)
                     if getattr(job, "error_message", ""):
-                        failures.append(f"{title}: {job.error_message}")
+                        logger.warning("VOD download not queued for %s: %s",
+                                       _clip_text(title, 200), job.error_message)
+                        failures.append(_failed(f"{title}: {job.error_message}"))
                     else:
                         queued += 1
                 except Exception as exc:  # provider/parse failure on one item
-                    logger.warning("VOD download failed for %s: %s", title, exc)
-                    failures.append(f"{title}: {exc}")
+                    try:
+                        reason = str(exc)
+                    except Exception:     # an exception whose text cannot be read
+                        reason = type(exc).__name__
+                    # `reason`, not `exc`: the log call formats the exception
+                    # itself, and when its text cannot be read even logging's
+                    # own error report raises — out of this handler.
+                    logger.warning("VOD download failed for %s: %s", _clip_text(title, 200), reason)
+                    failures.append(_failed(f"{title}: {reason}"))
             if queued:
                 where = series_dir or self._download_root() or "the default folder"
                 self._signals.status.emit(
-                    f"⬇ {queued} download{'s' if not single else ''} queued "
+                    f"⬇ {queued} download{'s' if queued != 1 else ''} queued "
                     f"({where}) — see the Download tab")
             if failures:
                 self._signals.status.emit(
-                    f"⬇ {len(failures)} download(s) failed: {failures[0]}")
+                    f"⬇ {len(failures)} download(s) failed: {_paint_text(failures[0])}")
 
         threading.Thread(target=_worker, daemon=True,
                          name="iptv-vod-download").start()
@@ -6170,9 +6499,57 @@ class IPTVTab(QWidget):
         # Apply buffer/hwdec changes to the running player immediately.
         self._player.apply_config()
         self._populate_source_dropdown()
+        enabled_now = [s.id for s in self._manager.sources if s.enabled]
+        # The info view goes with its source — whichever source is current
+        # (the view stays up when the dropdown moves on) and whether or not
+        # this tab is the one on show (the agent can remove a source while
+        # the user sits on another tab): Play, Download and Identify must
+        # not keep serving a source that was removed or switched off. A view
+        # folded away for fullscreen counts as on show, and is not brought
+        # back (follow-up reviews of the 10.0 hotfix).
+        detail = getattr(self, "_detail", None)
+        shown = getattr(detail, "_current", None)
+        if (detail is not None and shown is not None
+                and self._manager.source_id_of(shown) not in enabled_now
+                and (not detail.isHidden() or getattr(self, "_detail_was_visible", False))):
+            detail.hide()
+            self._detail_was_visible = False
         # The viewed source may have just been deleted or disabled.
-        if self._current_source_id not in {s.id for s in self._manager.sources if s.enabled}:
+        if self._current_source_id not in enabled_now:
             self._current_source_id = ""
+            # Not through the removed source's filters: the next source is
+            # shown unfiltered, and search and "current" follow a source that
+            # still exists.
+            self._current_category = ""
+            self._current_year = ""
+            self._scope_key = None
+            self._scope_label = ""
+            self._update_search_placeholder()
+            # A search that is still running was started for the removed
+            # source: its answer must not refill the pane. The query in the
+            # box is another matter: while its results were what the user
+            # was looking at, the source that takes the pane runs it again.
+            self._search_seq += 1
+            # Nothing valid is on show any more: let go of it now, instead of
+            # keeping the deleted source's entries until a network refresh
+            # happens to finish.
+            self._set_content_items([])
+            self._shown_playlist_sig = ""
+            self._shown_playlist = None
+            # A source that still exists and is loaded takes the pane right
+            # away — a sweep that is already running goes on with the list it
+            # started with and publishes nothing else for a while.
+            for sid in enabled_now:
+                loaded = self._manager.playlist_for(sid)
+                if loaded is not None and loaded.total > 0:
+                    self._on_load_done(True, loaded)
+                    break
+        # Which sources exist is part of the tree: bring it in line now, not
+        # when some source's content next changes (the publish path skips
+        # unchanged sources).
+        if ([(s.id, s.name) for s in self._manager.sources if s.enabled]
+                != self._sidebar_sources):
+            self._rebuild_sidebar()
         self._refresh()
 
     # -- status helper -------------------------------------------------------

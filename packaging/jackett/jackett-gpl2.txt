@@ -2,7 +2,7 @@ Jackett v0.25.143 — https://github.com/Jackett/Jackett
 Bundled unmodified as Jackett.Installer.Windows.exe (sha256 ae61b4d0dead2df053d0597cece9ec73fc0d6e9d9a874bb2ea33fc7a419ec0e7).
 Jackett is licensed under GPL-2.0; source for this exact release:
 https://raw.githubusercontent.com/Jackett/Jackett/v0.25.143/LICENSE
-Retrieved 2026-12-12.
+Retrieved 2026-12-13.
 ----------------------------------------------------------------------
 
                     GNU GENERAL PUBLIC LICENSE
