@@ -111,8 +111,16 @@ jobs:
           #   3. strip (harmless if already stripped).
           # UPX was tried but --best on 100 MB statics takes 20+ min (stuck
           # CI run 47977596321) — not viable.
-          FFMPEG_URL="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-lgpl-8.1.tar.xz"
-          FFMPEG_SHA="e4d83396e607b7eee7d7ac0cc0595c77d712d7ffaced02c65cae567a2d14dd5a"
+          #
+          # PINNED TO A DATED AUTOBUILD TAG (immutable URL). The `latest`
+          # release is re-uploaded whenever a new autobuild lands, so a fixed
+          # digest against it expires within days (2026-12-12: the 2026-12-08
+          # pin no longer matched — `latest` had rolled on 2026-12-11). To
+          # move to a newer build, take the asset from the newest
+          # autobuild-* release and pin ITS digest (the API's `digest` field
+          # is the sha256) — never the rolling `latest` asset.
+          FFMPEG_URL="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-11-12-45/ffmpeg-n8.1.4-18-g22b33bc196-linux64-lgpl-8.1.tar.xz"
+          FFMPEG_SHA="aba27ede3d2d39b153e55073c6f23b646a10c5e5c2196518973befadfc509f73"
           curl -fL -o /tmp/ffmpeg.tar.xz "$FFMPEG_URL"
           echo "${FFMPEG_SHA}  /tmp/ffmpeg.tar.xz" | sha256sum -c -
           mkdir -p dist/DeepFlux/_internal/ffmpeg
