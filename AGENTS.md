@@ -573,6 +573,72 @@
   old file → `vercel --prod --yes --scope timedivision`, and now ALSO
   write `latest-linux.json` (version/file/size/sha256 of the deployed
   AppImage) for the auto-updater.
+- WINDOWS RELEASE 10.0 (2026-12-13; owner: "ok continue and deploy version
+  10.0 with these fixes", then "ok once complete do the full release"): the
+  hotfix for every post-9.9 review — the rules are the "THE 10.0 HOTFIX"
+  block under the Play tab above. Code: `8ad280e` (product, tests, version
+  files, the Jackett pin re-run — same v0.25.143, only its dates moved —
+  and these notes) on BOTH branches; the site files went up in the release
+  commit after it.
+  * GATE: the thirteen chunks under a redirected home — 1,874 passed / 0
+    failed / 2 skipped (g passes every test and is reaped at exit, as on
+    pristine HEAD); `verify_boot` BOOT OK; 170 deliberate breakages of
+    these fixes each fail their test on the FINAL code (the scratch
+    `_gate99/mutants_*.py` lists; the chain runs them BEFORE the build and
+    the gate, so nothing is edited in between — the whole chain, breakage
+    checks to gate, takes about 18 minutes).
+  * BUILD: the exact 9.8/9.9 toolchain (PyInstaller 6.22.3, hooks contrib
+    2026.10 — check it before any build; on 12-12 the venv had been
+    rebuilt without PyInstaller). The bundle is 9.9's third-party set
+    exactly: the same 5,320 files, nothing added or removed, only
+    DeepFlux.exe resized (the PYZ inside). The frozen bundle was checked
+    from the outside for the new names (`_gate98/linux/pyz_scan.py`).
+  * PACKAGED CHECKS (11, scratch profile): `--help`; `--cli` with stdin
+    closed; `--ytdlp-selfcheck` (ok, 2026.12.06, 1,754 extractors — its
+    side file is removed again and must not ship); the mini window
+    "DeepFlux Mini 10.0"; the full app "DeepFlux 10.0 - AI Deep Search";
+    no process left; the instances used the SCRATCH app folder. Never ran
+    the installer on this machine (the owner's 9.9 stayed as it is).
+  * ISCC: `DeepFlux10.0Setup.exe` 524,403,836 bytes, sha256
+    `2fe56dd88e794097189415edaf54aed667ce8158a12b50943195826cb29e1f07`
+    (page line "524.4 MB" — the same digits as 9.9's, 3 KB fewer bytes).
+    Site: exe swapped (9.9 → 404), both pages' Windows lines and
+    checksums, `latest.json` released 2026-12-13, `vercel --prod --yes
+    --scope timedivision`, then 47 live checks green — the installer
+    downloaded back byte-for-byte (a first run had ONE transient failure:
+    a plain HEAD on the untouched Linux AppImage timed out three times on
+    this network; three manual HEADs and a complete re-run — 47/47 in
+    29 s — were clean). Scripts: scratch
+    `_gate99/release_100.py` (dry run first; every number computed) and
+    `verify_release_100.py`.
+  * LINUX STAYS 9.8 (site panel and `latest-linux.json`): the dispatch
+    answered HTTP 422 "Actions has been disabled for this user." AGAIN —
+    the same account-level state as on 12-12; only the owner can lift it.
+    TO FINISH, once Actions works: `python -I _gate99/dispatch_linux.py
+    svp-out-of-process <sha>`, download with `_gate98/linux/
+    fetch_staging_asset.py`, then `python _gate99/release_100.py .
+    <appimage> --linux-only [--apply]`, deploy, `verify_release_100.py`
+    (it handles both modes), delete the draft `linux-staging` release,
+    commit pages + feed + this bullet. The Linux notes text is already in
+    `release_100.py` (`LINUX_NOTES`: everything since Linux 9.8).
+  * Rollback: the 9.9 installer (hash verified against the feed by the
+    release script) is in `%LOCALAPPDATA%\Temp\df_release_backup\` — temp,
+    so copy it somewhere lasting first.
+  * LESSONS of the session (do not re-derive): a test-count baseline is
+    MEASURED (`pytest --collect-only` at the release commit —
+    tests/test_iptv.py had 472 at 9.9; a "470" back-computed from "N
+    added" was wrong by two; parametrized files: functions are not
+    tests). A verification chain stopped on purpose can leave a
+    HALF-WRITTEN setup exe (ISCC killed) — delete
+    `dist\DeepFlux<ver>Setup.exe` before the next chain. The narrow
+    review of a 300-line delta still found a regression of the increment
+    before it (a helper that could raise inside an except handler), and
+    its own "logging swallows its errors" reading was wrong — the test
+    proved it: end a review loop by pinning every finding with a test,
+    not by another review. The network audit of the new tests:
+    `net_watch.py` on the Play-tab file → 0 non-loopback attempts; the
+    mini-player morph tests still look pypi.org up (8 DNS attempts, the
+    known suite finding).
 - WINDOWS RELEASE 9.9; LINUX 9.9 NOT BUILT (2026-12-12, owner: "looks
   perfect, full release"). Code: `b8d9197` (the FFmpeg pin below) +
   `4ac8063` (the IPTV work and the bump) on BOTH branches; the site
