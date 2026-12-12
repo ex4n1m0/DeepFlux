@@ -146,6 +146,11 @@
   owner decision — most likely by redirecting the app home for the whole
   suite in one fixture instead of path by path (not tried). Until then a
   full-suite run on the owner's machine has this side effect: say so.
+  WORKAROUND, verified 2026-12-12: start pytest with `USERPROFILE` and
+  `HOME` pointing at a scratch folder — the whole thirteen-chunk 9.9 gate
+  ran that way and wrote NOTHING into the real folder (`Path.home()`
+  follows them). Use it for every run on this machine until the real fix
+  lands.
 
 ## Build / package
 - App bundle: `python -m PyInstaller packaging/app.spec --clean --noconfirm`
@@ -375,7 +380,8 @@
   owner's local test ("make this version 9.9 but open locally for me to
   test first"); after "looks perfect, full release" the same evening it
   went through the full ritual — the facts are in the release bullet at
-  the end of "Linux build (CI-only…)" ("WINDOWS + LINUX RELEASE 9.9").
+  the end of "Linux build (CI-only…)" ("WINDOWS RELEASE 9.9; LINUX 9.9
+  NOT BUILT").
 - Live stats (since 3.8): the app sends an anonymous usage ping
   (`infra/telemetry.py`, started by GUI `__init__` and the CLI Repl, stopped
   in closeEvent/shutdown with a best-effort "leave" note) to
@@ -567,6 +573,64 @@
   old file → `vercel --prod --yes --scope timedivision`, and now ALSO
   write `latest-linux.json` (version/file/size/sha256 of the deployed
   AppImage) for the auto-updater.
+- WINDOWS RELEASE 9.9; LINUX 9.9 NOT BUILT (2026-12-12, owner: "looks
+  perfect, full release"). Code: `b8d9197` (the FFmpeg pin below) +
+  `4ac8063` (the IPTV work and the bump) on BOTH branches; the site
+  files went up in the release commit after them.
+  * GATE: the thirteen chunks under a redirected home — 1,818 passed /
+    0 failed / 2 skipped (the g and m chunks pass every test and are
+    reaped at exit, as on pristine HEAD); `verify_boot` BOOT OK.
+  * BUILD TOOL: the venv had been rebuilt WITHOUT PyInstaller. Installed
+    the exact 9.8 toolchain — `pyinstaller==6.22.3
+    pyinstaller-hooks-contrib==2026.10` (the versions are in
+    `build/app/warn-app.txt` of the previous build: "PyInstaller:
+    6.22.3, contrib hooks: 2026.10"). PyInstaller prints one ERROR line
+    ("Hidden import 'fake_useragent' not found") — it is in the 9.8 log
+    too and is benign; compare a new build log against `_gate98/
+    build98.log`.
+  * THE BUNDLE IS NOT 9.8'S THIRD-PARTY SET: the venv was recreated
+    after 12-08 with newer wheels (requirements are floors), so 9.9
+    ships cryptography 51.0.1, ctranslate2 4.9.2, curl_cffi 0.17.1,
+    httpcore2/httpx2 2.18.1, huggingface_hub 2.7.0, primp 2.0.2 and
+    yt-dlp 2026.12.6 (9.8: 50.0.2, 4.9.0, 0.17.0, 2.16.2, 2.4.0,
+    2.0.1, 2026.11.23). The suite and the owner's test ran on exactly
+    these. Diff two bundles with the scratch `tree.py`/`treediff.py`.
+  * PACKAGED CHECKS (scratch profile: `USERPROFILE`/`HOME` redirected +
+    `--config` with `stats.ping_enabled` false, so no heartbeat):
+    `--help`; `--cli` with stdin closed (engine loads, exit 0);
+    `--ytdlp-selfcheck dist\DeepFlux\_internal` → ok, 2026.12.06,
+    1,754 extractors (it writes `_internal.selfcheck.json` NEXT TO
+    `_internal` — delete it before ISCC); the mini window "DeepFlux Mini
+    9.9"; the FULL app with a missing `.torrent` target → "DeepFlux 9.9
+    - AI Deep Search". Stop test instances by executable PATH
+    (`dist\DeepFlux\DeepFlux.exe`), never by process name. NEVER run
+    the new installer on this machine "to test it": even `/VERYSILENT`
+    upgrades the owner's installed app and rewrites its registration.
+  * Jackett pin v0.25.24 → v0.25.143 (the fetch_jackett ritual; both
+    asset digests equal GitHub's — `_gate99/jackett_digest_check.py`).
+  * ISCC: `DeepFlux9.9Setup.exe` 524,406,900 bytes, sha256
+    `070235f916e3c0dfe4feaf796263eaf33a9e9a0148d6fad5ca7c89f1a5916894`
+    (page line "524.4 MB"). Site: exe swapped (9.8 → 404), both pages'
+    Windows lines and checksums, `latest.json` released 2026-12-12,
+    `vercel --prod --yes --scope timedivision` (ready in about a
+    minute), then 45 live checks green — both artifacts downloaded back
+    byte-for-byte. Scripts: scratch `_gate99/release_99.py` (dry run
+    first; every number computed) and `verify_release_99.py`.
+  * LINUX STAYS 9.8 (site panel and `latest-linux.json`): the dispatch
+    answered HTTP 422 "Actions has been disabled for this user." The
+    repository's own permissions read enabled/all → it is the ACCOUNT
+    (last good run 2026-12-08); only the owner can lift it. TO FINISH,
+    once Actions works: `python -I _gate99/dispatch_linux.py
+    svp-out-of-process <sha>` (the `upload_release` input is typed
+    BOOLEAN — send true), download with `_gate98/linux/
+    fetch_staging_asset.py`, then `python _gate99/release_99.py .
+    <appimage> --linux-only [--apply]`, deploy, `verify_release_99.py`
+    (it handles both modes), delete the draft `linux-staging`
+    release, commit pages + feed. The Linux mode was rehearsed as a dry
+    run against a placeholder file.
+  * Rollback: both 9.8 artifacts (hashes verified against the feeds)
+    are in `%LOCALAPPDATA%\Temp\df_release_backup\` — temp, so copy
+    them somewhere lasting first.
 - LINUX CI FFmpeg PIN (found 2026-12-12, at the 9.9 release): the
   workflow's FFmpeg download used the ROLLING `latest` release of
   BtbN/FFmpeg-Builds with a fixed sha256 — `latest` is re-uploaded
