@@ -80,6 +80,17 @@ def isolate_ytdlp_overlay(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def isolate_iptv_data_dir(monkeypatch, tmp_path):
+    """Never open the user's real ~/.deeptorrent/iptv (the IPTV SQLite cache).
+    Several tests build an IPTVManager/IPTVTab WITHOUT a data_dir, which
+    resolves to the real one — the suite used to create, migrate and extend
+    the real cache database on every run (found 2026-12-12: one run built the
+    new guide index in the user's own cache). Same isolation rule as the
+    config redirect above."""
+    monkeypatch.setenv("DF_IPTV_DATA_DIR", str(tmp_path / "iptv"))
+
+
+@pytest.fixture(autouse=True)
 def isolate_local_model(monkeypatch, tmp_path):
     """Never touch the real ~/.deeptorrent/models (whisper weights + real
     GGUFs, multi-GB) or ~/.deeptorrent/llama (extracted runtimes), and drop

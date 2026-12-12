@@ -30,7 +30,7 @@ import threading
 import time
 import zlib
 from collections import OrderedDict, deque
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import (Qt, QPoint, QTimer, QUrl, Signal, QObject, QSize,
                             QRect, QEvent)
@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -2855,6 +2856,13 @@ class ContentGrid(QListWidget):
         self._scan_timer.setSingleShot(True)
         self._scan_timer.setInterval(60)
         self._scan_timer.timeout.connect(self._load_visible_artwork)
+        # Resizing fires in bursts (window drags, and a viewport that changes
+        # when the scrollbar appears). One deferred scan per burst instead of
+        # one per Resize event — each scan is a full visible-window pass.
+        self._resize_scan_timer = QTimer(self)
+        self._resize_scan_timer.setSingleShot(True)
+        self._resize_scan_timer.setInterval(0)
+        self._resize_scan_timer.timeout.connect(self._load_visible_artwork)
         # Pixmap decoding is spread over event-loop turns (see _apply_artwork).
         self._decode_queue: deque = deque()
         self._decode_timer = QTimer(self)
@@ -3134,6 +3142,25 @@ class ContentGrid(QListWidget):
     _PACK_SLACK = 12
     _TARGET_ROWS = 3
 
+    def _pack_slack(self) -> int:
+        """Width QListWidget may need beyond N*(w+spacing)+spacing to pack the
+        Nth column: the constant above, or the vertical scrollbar's extent
+        plus the same 2 px margin — whichever is larger.
+
+        The scrollbar takes its extent out of the viewport the moment it
+        appears. With a slack smaller than that extent, tiles sized while it
+        is hidden are too wide once it shows: Qt drops the last column, the
+        extra row makes the scrollbar necessary, the resize handler sizes
+        narrower tiles, they fit in fewer rows, the scrollbar hides, the wide
+        tiles come back… A 7-row grid flipped ~1,900 times in 4 s with the
+        platform-default 17 px scrollbar (measured 2026-12-12). The shipped
+        app never hit that — its stylesheet scrollbar is 10 px, under the
+        12 px slack — so the tiles there stay exactly as they were; this only
+        keeps the grid stable on a scrollbar wider than the constant."""
+        extent = self.style().pixelMetric(
+            QStyle.PM_ScrollBarExtent, None, self.verticalScrollBar())
+        return max(self._PACK_SLACK, int(extent) + 2)
+
     def _recompute_tile_size(self) -> None:
         """Fit posters to the viewport: a dynamic column count (3–9) fills
         the width exactly, 3 rows stay always visible, and tiles stretch to
@@ -3151,11 +3178,13 @@ class ContentGrid(QListWidget):
         spacing = self.spacing()
         fm = self.fontMetrics()
         text_h = fm.height() * _TEXT_LINES + 6
+        vp_w = vp.width()
+        slack = self._pack_slack()
         # Columns: how many ideal-width tiles fit, clamped. Tiles then
         # stretch to fill the width exactly for the chosen count.
-        cols = (vp.width() - spacing) // (self._IDEAL_TILE_W + spacing)
+        cols = (vp_w - spacing) // (self._IDEAL_TILE_W + spacing)
         cols = max(self._MIN_COLS, min(self._MAX_COLS, cols))
-        icon_w = (vp.width() - (cols + 1) * spacing - self._PACK_SLACK) // cols
+        icon_w = (vp_w - (cols + 1) * spacing - slack) // cols
         icon_w = max(80, icon_w)
         # Height at perfect portrait aspect (240x320) from this width.
         icon_h_from_w = int(icon_w * 320 / 240)
@@ -3411,7 +3440,10 @@ class ContentGrid(QListWidget):
         super().resizeEvent(event)
         # Re-fit posters to the new viewport, then load any newly visible tiles.
         self._recompute_tile_size()
-        QTimer.singleShot(0, self._load_visible_artwork)
+        # Not restarted while pending: a resize burst gets ONE scan, and a
+        # self-sustaining burst can never starve the scan altogether.
+        if not self._resize_scan_timer.isActive():
+            self._resize_scan_timer.start()
 
     # -- overlaid Select/Play buttons ----------------------------------------
     def _hit_button(self, pos: QPoint):
@@ -3537,6 +3569,14 @@ class ContentList(QTableWidget):
         self._epg_timer.setInterval(60_000)
         self._epg_timer.timeout.connect(self._refresh_visible_epg)
         self._epg_timer.start()
+        # ... and when the viewport stops moving over new rows (the column is
+        # filled for VISIBLE rows only — see _populate_step).
+        self._epg_scroll_timer = QTimer(self)
+        self._epg_scroll_timer.setSingleShot(True)
+        self._epg_scroll_timer.setInterval(120)
+        self._epg_scroll_timer.timeout.connect(self._refresh_visible_epg)
+        self.verticalScrollBar().valueChanged.connect(
+            lambda _v: self._epg_scroll_timer.start())
         # Chunked row population — same doctrine as ContentGrid (a 74k×3
         # synchronous cell build froze the GUI for seconds).
         self._populate_timer = QTimer(self)
@@ -3548,6 +3588,8 @@ class ContentList(QTableWidget):
     def set_items(self, items: List[Any]) -> None:
         self._items = items
         self._populate_timer.stop()
+        # Fit-to-content stays OFF until the build ends — see _populate_step.
+        self.horizontalHeader().setSectionResizeMode(1, QHeaderView.Interactive)
         self.setRowCount(len(items))
         self._populate_pos = 0
         self._populate_total = len(items)
@@ -3557,20 +3599,56 @@ class ContentList(QTableWidget):
                 self._populate_timer.start()
 
     def _populate_step(self) -> None:
+        """Build the next _POPULATE_BATCH rows (one event-loop turn).
+
+        Two things must not happen per row here:
+
+        * "Now Playing" is left EMPTY and filled for the visible rows when the
+          build finishes. It used to be looked up for every row as it was
+          built — two database reads per row on the GUI thread, so a long Live
+          section froze the app for the whole build (measured 2026-12-12:
+          2 min 15 s for one 5,351-channel source). Off-screen rows get their
+          text when they scroll into view.
+        * The Category column must not be in ResizeToContents mode: with the
+          list visible Qt then recomputes it from EVERY row after EVERY cell
+          written — quadratic. Measured 2026-12-12: 4.6 s for one 1,000-row
+          batch near the end of a 5,351-row section (19 s total), against
+          14 ms per batch with the mode off. The mode is switched back on
+          once, below — the final look is identical and that single fit costs
+          ~6 ms even on a 66k-row section."""
         end = min(self._populate_pos + _POPULATE_BATCH, self._populate_total)
         for r in range(self._populate_pos, end):
             it = self._items[r]
             name = getattr(it, "name", "") or getattr(it, "display_name", "")
             self.setItem(r, 0, QTableWidgetItem(name))
             self.setItem(r, 1, QTableWidgetItem(getattr(it, "group", "")))
-            now = ""
-            if isinstance(it, Channel) and (it.tvg_id or it.name):
-                now = _fmt_now_title(self._manager.epg_now_next_for(it.tvg_id, it.name))
-            self.setItem(r, 2, QTableWidgetItem(now))
+            self.setItem(r, 2, QTableWidgetItem(""))
             self.item(r, 0).setData(Qt.UserRole, it)
         self._populate_pos = end
         if end >= self._populate_total:
             self._populate_timer.stop()
+            self.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+            self._refresh_visible_epg()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        # A list built while it was hidden skipped its end-of-build refresh
+        # (that one bails out on an invisible widget): the view switch calls
+        # set_items BEFORE the stack shows the list, and a one-batch section
+        # builds synchronously — "Now Playing" then stayed blank until the
+        # 60 s tick (independent review 2026-12-12). Deferred by one turn,
+        # like the grid's artwork pass: rowAt() needs the laid-out viewport.
+        QTimer.singleShot(0, self._refresh_visible_epg)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # Rows exposed by a taller viewport (maximize, splitter drag) were
+        # built off-screen with an empty "Now Playing", and the scroll
+        # position did not change — so the scroll debounce never fires for
+        # them (review 2026-12-12). Same debounce as a scroll.
+        timer = getattr(self, "_epg_scroll_timer", None)
+        if timer is not None:
+            timer.start()
 
     def _refresh_visible_epg(self) -> None:
         """Update the Now Playing column for rows currently in the viewport."""
@@ -3625,8 +3703,184 @@ class ContentList(QTableWidget):
 # Detail panel for movies/series
 # ---------------------------------------------------------------------------
 
+# Below this width the detail panel is one column; from here up it splits
+# into POSTER | TEXT (a narrow player pane would cramp either side).
+_DETAIL_TWO_COL_WIDTH = 620
+# Pixels the text column keeps in the two-column layout; the poster column
+# never takes more than the rest.
+_DETAIL_TEXT_MIN = 360
+
+
+def _picture_urls(item: Any) -> Tuple[str, str]:
+    """``(picture, still)`` — which image is THE picture of an item.
+
+    The POSTER is the picture: the grid tile shows it, so the info view shows
+    it too — every time, whatever the order in which metadata and artwork
+    arrive. A backdrop/still is secondary: it is the picture only when there
+    is no poster at all, and otherwise shown apart (under the text). The view
+    used to ask for ``backdrop or poster``, so it depended on timing and on
+    history — a still replaced the poster while it was open (owner report
+    2026-12-12)."""
+    poster = (getattr(item, "poster", "") or "").strip()
+    backdrop = (getattr(item, "backdrop", "") or "").strip()
+    still = "" if backdrop in ("", poster) else backdrop
+    if poster:
+        return poster, still
+    return still or (getattr(item, "logo", "") or "").strip(), ""
+
+
+class _WrapRow(QWidget):
+    """A row of buttons that continues on a new line when they don't fit.
+
+    Which buttons exist is the panel's business (it hides Download for live
+    channels, Play for a series); the row only lines up the ones currently
+    visible, left to right, wrapping at its own width. Its reported minimum
+    width is the widest visible button, so a layout can always squeeze it
+    narrow enough to wrap — a plain layout would refuse to shrink below one
+    long line (the ResponsiveRow lesson)."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setSpacing(8)
+        # Every pixel the buttons don't need goes to an unused column, so
+        # they keep their natural width and line up on the left.
+        self._grid.setColumnStretch(64, 1)
+        self._buttons: List[QPushButton] = []
+        self._lines = 0
+        self._key: Any = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.reflow)
+
+    def add(self, button: QPushButton) -> None:
+        self._buttons.append(button)
+        button.setParent(self)
+        button.installEventFilter(self)
+        self._key = None  # a new button changes the line-up
+        self.reflow()
+
+    def line_count(self) -> int:
+        """Lines the visible buttons occupy just now (tests)."""
+        return self._lines
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        # A button the panel showed or hid changes the line-up. Re-fit after
+        # the current event: hiding happens in the middle of show_item.
+        if event.type() in (QEvent.Show, QEvent.Hide):
+            self._key = None
+            self._timer.start(0)
+        return super().eventFilter(obj, event)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.reflow()
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        ms = super().minimumSizeHint()
+        widest = max((b.minimumSizeHint().width() for b in self._buttons
+                      if not b.isHidden()), default=0)
+        ms.setWidth(widest)
+        return ms
+
+    def reflow(self) -> None:
+        visible = [b for b in self._buttons if not b.isHidden()]
+        widths = [b.sizeHint().width() for b in visible]
+        key = (self.width(), tuple(widths))
+        if key == self._key:
+            return
+        self._key = key
+        for b in self._buttons:
+            self._grid.removeWidget(b)
+        w = self.width()
+        x = row = col = 0
+        for b, bw in zip(visible, widths):
+            if col and x + bw > w:
+                row += 1
+                x = col = 0
+            self._grid.addWidget(b, row, col)
+            x += bw + 8
+            col += 1
+        self._lines = row + 1
+
+
+class _SparePicture(QLabel):
+    """A picture shown in whatever room the layout has to spare.
+
+    It reports (almost) no size of its own, so it can never make the page
+    scroll: the picture is simply scaled into the rectangle it is given
+    (aspect kept, centred, never above twice its native size) and nothing is
+    drawn when the room is too small to be worth it. In the single-column
+    layout (``set_block(True)``) there is no spare room — it is a plain 16:9
+    block instead."""
+
+    TOO_SMALL = (240, 150)  # below this it is a thumbnail, not a picture
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._full: Optional[QPixmap] = None
+        self._block = False
+        self._default_max_h = self.maximumHeight()
+        self._fitted_for: Any = None
+        self._fitted = QPixmap()
+        self.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
+
+    def set_block(self, on: bool) -> None:
+        if on == self._block:
+            return
+        self._block = on
+        if not on:
+            self.setMinimumHeight(1)
+            self.setMaximumHeight(self._default_max_h)
+        self.updateGeometry()
+        self._refit()
+
+    def set_picture(self, pixmap: Optional[QPixmap]) -> None:
+        self._full = pixmap
+        self._fitted_for = None
+        self._refit()
+
+    def _block_height(self) -> int:
+        return int(self.width() * 9 / 16) if self.width() > 20 else 16
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(1, self._block_height() if self._block else 1)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(1, 1)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._block and self.height() != self._block_height():
+            self.setFixedHeight(self._block_height())
+        self._refit()
+
+    def _refit(self) -> None:
+        pm = self._full
+        if pm is None or pm.isNull():
+            self.setPixmap(QPixmap())
+            return
+        w, h = max(1, self.width() - 2), max(1, self.height() - 2)
+        key = (id(pm), w, h)
+        if key != self._fitted_for:
+            if w < self.TOO_SMALL[0] or h < self.TOO_SMALL[1]:
+                self._fitted = QPixmap()  # not worth a sliver of a picture
+            else:
+                scale = min(w / pm.width(), h / pm.height(), 2.0)
+                self._fitted = pm.scaled(
+                    max(1, int(pm.width() * scale)), max(1, int(pm.height() * scale)),
+                    Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self._fitted_for = key
+        self.setPixmap(self._fitted)
+
+
 class DetailPanel(QScrollArea):
-    """Shows backdrop, synopsis, year, rating, genres, and episode list."""
+    """The info view that takes over the player's picture area: poster,
+    title, synopsis, year, rating, genres, actions and the episode list.
+
+    A wide panel is POSTER | TEXT; a narrow one a single column with the
+    artwork between the facts and the synopsis (see _apply_layout_mode)."""
 
     play_requested = Signal(object)  # an Episode or the parent item
     # VOD downloads (Download Manager): the item itself (movie/series), an
@@ -3646,6 +3900,7 @@ class DetailPanel(QScrollArea):
     sig_identify = Signal(object)        # (candidates) — Identify search, worker -> GUI
     sig_thumb = Signal(str, object)      # (url, path) — candidate thumbnail, worker -> GUI
     sig_translated = Signal(str)         # (translation, "" = failed) — worker -> GUI
+    sig_still = Signal(str, object)      # (url, path) — the secondary picture, worker -> GUI
     closed = Signal()                    # user clicked the close button
 
     def __init__(self, manager: IPTVManager, parent: Optional[QWidget] = None,
@@ -3662,18 +3917,34 @@ class DetailPanel(QScrollArea):
         self.sig_identify.connect(self._on_identify_results)
         self.sig_thumb.connect(self._apply_identify_thumb)
         self.sig_translated.connect(self._on_translated)
+        self.sig_still.connect(self._apply_still)
         self.setWidgetResizable(True)
-        self.setStyleSheet(
-            "QScrollArea { background-color: rgba(5,7,12,0.96); "
-            "border: 1px solid #1a2a4a; border-radius: 6px; }"
-        )
+        # Flush and opaque: the view takes over the WHOLE picture area (and
+        # covers a playing picture), so it is a page, not a floating box.
+        self.setStyleSheet("QScrollArea { background-color: #05070c; border: none; }")
         inner = QWidget()
-        self._layout = QVBoxLayout(inner)
-        self._layout.setContentsMargins(12, 12, 12, 12)
+        # Page: title row, action row, then a BODY. A wide panel splits the
+        # body into POSTER | TEXT (see _apply_layout_mode); a narrow one is a
+        # single column, the artwork sitting in the text column where it
+        # always was.
+        self._page = QVBoxLayout(inner)
+        self._page.setContentsMargins(12, 12, 12, 12)
         self.setWidget(inner)
+        self._two_col = False
+        self._body = QHBoxLayout()
+        self._body.setSpacing(16)
+        self._poster_w = QWidget(inner)
+        self._poster_col = QVBoxLayout(self._poster_w)
+        self._poster_col.setContentsMargins(0, 0, 0, 0)
+        self._poster_w.hide()  # no poster column until the panel is wide
+        self._body.addWidget(self._poster_w)
+        self._layout = QVBoxLayout()
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._body.addLayout(self._layout, 1)
 
         # Header row: title on the left, close button on the right.
-        header = QHBoxLayout()
+        self._header = QWidget(inner)
+        header = QHBoxLayout(self._header)
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
         self.title = QLabel("")
@@ -3693,6 +3964,26 @@ class DetailPanel(QScrollArea):
         )
         self.close_btn.clicked.connect(self._on_close)
         header.addWidget(self.close_btn, 0, Qt.AlignTop)
+        self._page.addWidget(self._header)
+        # Action row — continues on another line when the panel is narrow.
+        self.actions = _WrapRow(inner)
+        self._page.addWidget(self.actions)
+        self._page.addLayout(self._body, 1)
+
+        # Play: the player gets the whole picture area back (the host tab
+        # hides this view on play). First in the row — it is the main action.
+        self.play_btn = QPushButton(tr('▶ Play'))
+        self.play_btn.setToolTip(tr('Play — the player gets the whole picture area back'))
+        self.play_btn.setCursor(Qt.PointingHandCursor)
+        self.play_btn.setStyleSheet(scale_qss(
+            "QPushButton { background-color: rgba(42,122,191,0.55); "
+            "border: 1px solid #2a7abf; border-radius: 4px; "
+            "color: #ffffff; font-size: 19px; font-weight: bold; }\n"
+            "QPushButton:hover { background-color: rgba(42,122,191,0.9); "
+            "border-color: #2a7abf; color: white; }"))
+        self.play_btn.clicked.connect(self._on_play_clicked)
+        self.actions.add(self.play_btn)
+        self.play_btn.hide()  # nothing to play until an item with a url is shown
         # VOD download — movies download directly, series queue every
         # episode (after a confirmation in the tab). Hidden for channels.
         self.download_btn = QPushButton(tr('⬇ Download'))
@@ -3708,7 +3999,7 @@ class DetailPanel(QScrollArea):
         )
         self.download_btn.clicked.connect(
             lambda: self._on_download_clicked())
-        header.insertWidget(1, self.download_btn, 0, Qt.AlignTop)
+        self.actions.add(self.download_btn)
 
         # --- Identify (manual metadata match) + Translate (AI) --------------
         # TVBox-style aggregator playlists carry independent re-phrased
@@ -3727,15 +4018,14 @@ class DetailPanel(QScrollArea):
         self.identify_btn.setCursor(Qt.PointingHandCursor)
         self.identify_btn.setStyleSheet(_action_qss)
         self.identify_btn.clicked.connect(self._on_identify_clicked)
-        header.insertWidget(1, self.identify_btn, 0, Qt.AlignTop)
+        self.actions.add(self.identify_btn)
         self.translate_btn = QPushButton(tr('文A Translate'))
         self.translate_btn.setToolTip(
             tr('Translate this title to English with your AI key (cached for this entry)'))
         self.translate_btn.setCursor(Qt.PointingHandCursor)
         self.translate_btn.setStyleSheet(_action_qss)
         self.translate_btn.clicked.connect(self._on_translate_clicked)
-        header.insertWidget(2, self.translate_btn, 0, Qt.AlignTop)
-        self._layout.addLayout(header)
+        self.actions.add(self.translate_btn)
 
         # Canonical/translated title line (secondary to the 27px bold title:
         # same themed color, smaller size + normal weight — the EPG-line
@@ -3791,6 +4081,8 @@ class DetailPanel(QScrollArea):
 
         self.backdrop = QLabel("")
         self.backdrop.setMinimumHeight(220)
+        # The wide layout bounds the label; this is its unbounded default.
+        self._backdrop_max = self.backdrop.maximumSize()
         self.backdrop.setStyleSheet("background-color: #0b1120; border: 1px solid #1a2a4a; border-radius: 6px;")
         self.backdrop.setAlignment(Qt.AlignCenter)
         self.backdrop.setScaledContents(False)
@@ -3803,6 +4095,13 @@ class DetailPanel(QScrollArea):
         self.synopsis.setStyleSheet(scale_qss("color: #ffffff; font-size: 20px;"))
         self.synopsis.setWordWrap(True)
         self._layout.addWidget(self.synopsis)
+
+        # Secondary picture — a still from the movie, only when the poster is
+        # the main picture (see _picture_urls). It takes the spare room under
+        # the text; the tail stretch gets what is left.
+        self.still = _SparePicture()
+        self._layout.addWidget(self.still, 100)
+        self.still.hide()
 
         self.episodes_label = QLabel(tr('Episodes'))
         self.episodes_label.setObjectName("section_label")
@@ -3821,10 +4120,22 @@ class DetailPanel(QScrollArea):
         self.episodes.customContextMenuRequested.connect(self._episode_menu)
         self._layout.addWidget(self.episodes)
         self.episodes.hide()
+        # Spare height goes to the bottom: a label that is given spare
+        # height centres its text in mid-air instead of sitting under the
+        # line above.
+        self._layout.addStretch(1)
 
         self._current: Any = None
         self._episodes: List[Any] = []
         self._artwork_pm: Optional[QPixmap] = None
+        self._placeholder_pm: Optional[QPixmap] = None  # channel tile, own size
+        self._still_pm: Optional[QPixmap] = None        # the secondary picture
+        self._expected_still_url = ""
+        self._fit_timer = QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.timeout.connect(self._fit_backdrop)
+        self._header.installEventFilter(self)
+        self.actions.installEventFilter(self)
         # Guards against stale async results: fast browsing must not apply the
         # previous item's metadata/artwork to the newly shown one.
         self._expected_meta_key = ""
@@ -3833,6 +4144,7 @@ class DetailPanel(QScrollArea):
     def show_item(self, item: Any) -> None:
         self._current = item
         self._artwork_pm = None
+        self._placeholder_pm = None
         self.show()  # panel starts hidden until something is actually selected
         if isinstance(item, Channel):
             self._show_channel(item)
@@ -3853,6 +4165,9 @@ class DetailPanel(QScrollArea):
         self.translate_btn.setVisible(
             getattr(item, "section", "") in (SECTION_MOVIES, SECTION_SERIES)
             and llm_cfg is not None)
+        # Play needs something to open: movies and VOD rows carry a url, a
+        # series has none until an episode is picked from the list below.
+        self.play_btn.setVisible(bool(getattr(item, "url", "")))
         self.subtitle.setText(_clip_text(
             getattr(item, "display_title", "")
             or getattr(item, "original_title", ""), 200))
@@ -3873,13 +4188,15 @@ class DetailPanel(QScrollArea):
         self._identify_query.setText(query)
         self._identify_clear.setVisible(bool(getattr(item, "manual_match", False)))
 
-        # Backdrop/poster artwork.
-        bd = getattr(item, "backdrop", "") or getattr(item, "poster", "") or getattr(item, "logo", "")
-        self._expected_artwork_url = bd
-        self.backdrop.setText(tr('Loading artwork…'))
-        self.backdrop.setPixmap(QPixmap())
-        if bd:
-            self._manager.fetch_artwork(bd, self._on_artwork)
+        # Artwork. The poster is THE picture; a still is secondary. A series
+        # keeps that room for its episode list.
+        picture, still = _picture_urls(item)
+        self._expected_artwork_url = picture
+        self._set_backdrop_state(tr('Loading artwork…'))
+        self._scale_backdrop()  # wide layout: a text state gets a modest box
+        if picture:
+            self._manager.fetch_artwork(picture, self._on_artwork)
+        self._show_still("" if isinstance(item, Series) else still)
 
         # Episodes for series.
         if isinstance(item, Series):
@@ -3950,6 +4267,7 @@ class DetailPanel(QScrollArea):
         # lane and the subtitle line entirely for this view.
         self.identify_btn.hide()
         self.translate_btn.hide()
+        self.play_btn.setVisible(bool(getattr(ch, "url", "")))
         self.subtitle.setText("")
         self._identify_w.hide()
         if getattr(ch, "section", "") in (SECTION_MOVIES, SECTION_SERIES) and ch.url:
@@ -3981,13 +4299,28 @@ class DetailPanel(QScrollArea):
             self.episodes.hide()
         self._expected_meta_key = ""  # drop any in-flight movie/series metadata
         self._expected_artwork_url = ch.logo
+        self._artwork_pm = None
+        self._show_still("")
+        self._placeholder_pm = None
         if ch.logo:
-            self.backdrop.setText(tr('Loading logo…'))
-            self.backdrop.setPixmap(QPixmap())
+            self._set_backdrop_state(tr('Loading logo…'))
+            self._scale_backdrop()
             self._manager.fetch_artwork(ch.logo, self._on_artwork)
         else:
-            self.backdrop.setText("")
-            self.backdrop.setPixmap(_placeholder_pixmap(ch.display_name))
+            self._placeholder_pm = _placeholder_pixmap(ch.display_name)
+            self._set_backdrop_state("", self._placeholder_pm)
+            self._scale_backdrop()
+
+    def _set_backdrop_state(self, text: str = "",
+                            pixmap: Optional[QPixmap] = None) -> None:
+        """Show a message or a picture on the backdrop label.
+
+        Order matters: QLabel.setPixmap() clears the text — even for a null
+        pixmap — so the old setText(...) + setPixmap(QPixmap()) pairs never
+        showed their message (the label stayed blank while artwork loaded
+        and after a match was cleared)."""
+        self.backdrop.setPixmap(pixmap if pixmap is not None else QPixmap())
+        self.backdrop.setText(text)
 
     def _on_artwork(self, url: str, path: Optional[str]) -> None:
         if not path:
@@ -4001,10 +4334,40 @@ class DetailPanel(QScrollArea):
             return
         name = getattr(self._current, "name", "") or getattr(self._current, "display_name", "")
         if isinstance(self._current, Channel):
-            self.backdrop.setText("")
-            self.backdrop.setPixmap(_placeholder_pixmap(name))
+            self._placeholder_pm = _placeholder_pixmap(name)
+            self._set_backdrop_state("", self._placeholder_pm)
         else:
             self.backdrop.setText(tr('No artwork available'))
+        self._scale_backdrop()  # wide layout: re-fit the box to what is shown now
+
+    def _show_still(self, url: str) -> None:
+        """The secondary picture (a still): hidden, or fetched for the slot
+        under the text. A late answer for the previous item is dropped by
+        the url guard in _apply_still."""
+        self._still_pm = None
+        self._expected_still_url = url
+        self.still.set_picture(None)
+        self.still.setVisible(bool(url))
+        if url:
+            self._manager.fetch_artwork(url, self._on_still_artwork)
+
+    def _on_still_artwork(self, url: str, path: Optional[str]) -> None:
+        # Called from a worker thread — marshal to the GUI thread via signal.
+        self.sig_still.emit(url, path)
+
+    def _apply_still(self, url: str, path: Optional[str]) -> None:
+        if url != self._expected_still_url:
+            return  # a late answer for a previously shown item
+        if not path:
+            self.still.hide()  # the download failed — no empty slot left behind
+            return
+        pm = QPixmap(path)
+        if pm.isNull():
+            self.still.hide()
+            return
+        self._still_pm = pm
+        self.still.set_picture(pm)
+        self.still.show()
 
     def _apply_artwork(self, url: str, path: str) -> None:
         # Drop artwork that belongs to a previously shown item.
@@ -4022,9 +4385,19 @@ class DetailPanel(QScrollArea):
         60% of the viewport height — portrait posters scaled to full width
         would be taller than the panel and got cropped under the old Fixed
         height policy. When the width-based scale would exceed the height cap,
-        the image is scaled to height instead so it always fits."""
-        pm = getattr(self, "_artwork_pm", None)
+        the image is scaled to height instead so it always fits. The wide
+        POSTER | TEXT layout has its own rule — see _fit_backdrop."""
+        if self._two_col:
+            # After the layout pass: the fit needs the room left under the
+            # title and action rows.
+            self._fit_timer.start(0)
+            return
+        pm = self._artwork_pm
         if pm is None or pm.isNull():
+            # A channel placeholder keeps its own size; put it back in case
+            # the wide layout had fitted it.
+            if self._placeholder_pm is not None:
+                self.backdrop.setPixmap(self._placeholder_pm)
             return
         # viewport width is the reliable inner width (accounts for scrollbar).
         vw = max(200, self.viewport().width() - 24)  # 24 = left+right margins
@@ -4047,7 +4420,83 @@ class DetailPanel(QScrollArea):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        if getattr(self, "_two_col", None) is None:
+            return  # a resize during the base class constructor
+        self._apply_layout_mode()
         self._scale_backdrop()
+
+    def _apply_layout_mode(self) -> None:
+        """Wide panel: POSTER | TEXT. Narrow panel: one column — the artwork
+        goes back into the text column, between the facts and the synopsis,
+        exactly where the single-column layout always had it."""
+        wide = self.width() >= _DETAIL_TWO_COL_WIDTH
+        # Before the change check: the panel STARTS single-column, so its
+        # first resize is no "switch" — the still must still get its mode.
+        self.still.set_block(not wide)
+        if wide == self._two_col:
+            return
+        self._two_col = wide
+        if wide:
+            self._layout.removeWidget(self.backdrop)
+            self._poster_col.addWidget(self.backdrop, 0, Qt.AlignTop | Qt.AlignHCenter)
+            self._poster_w.show()
+        else:
+            self._poster_w.hide()
+            self._poster_col.removeWidget(self.backdrop)
+            self._layout.insertWidget(self._layout.indexOf(self.synopsis), self.backdrop)
+            # The single-column layout sizes the label itself.
+            self.backdrop.setMinimumSize(0, 220)
+            self.backdrop.setMaximumSize(self._backdrop_max)
+        self.backdrop.show()  # moving it between columns hid it
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        # A title that wraps onto another line, or an action row that wraps,
+        # leaves less height for the poster: fit it again once laid out.
+        header = getattr(self, "_header", None)
+        if (getattr(self, "_two_col", False) and header is not None
+                and obj in (header, self.actions) and event.type() == QEvent.Resize):
+            self._fit_timer.start(0)
+        return super().eventFilter(obj, event)
+
+    def _fit_backdrop(self) -> None:
+        """Wide layout: size the poster column to the picture.
+
+        The column is exactly as wide — and the picture box as tall — as the
+        fitted image, so the text column gets every pixel the picture does
+        not need. The picture is fitted inside the column limit × the room
+        left under the title and action rows: a portrait poster normally
+        ends height-driven and large, a landscape logo width-driven. Text
+        states ("Loading…", "No artwork available") get a modest box and a
+        channel placeholder keeps its own size. Nothing is scaled beyond
+        twice its native size — a small logo stays small and crisp instead
+        of becoming a blur."""
+        avail_w = max(200, self.width() - 24)
+        placeholder = self._artwork_pm is None and self._placeholder_pm is not None
+        pm = self._placeholder_pm if placeholder else self._artwork_pm
+        if pm is None or pm.isNull():
+            col_w = max(180, min(300, avail_w - 16 - _DETAIL_TEXT_MIN))
+            box_h = 220
+        else:
+            iw, ih = pm.width(), pm.height()
+            col_max = max(180, min(int(avail_w * (0.55 if iw > ih else 0.42)),
+                                   avail_w - 16 - _DETAIL_TEXT_MIN) - 2)
+            # Room from the poster column's top to the bottom of the viewport
+            # (12 px bottom margin), less the label's own 2 px of border so a
+            # poster that fills the room never starts a scrollbar.
+            # Meaningful only once laid out.
+            room_h = self.viewport().height() - self._poster_w.y() - 12 - 2
+            if room_h < 120:
+                return
+            scale = min(col_max / iw, max(220, room_h) / ih,
+                        1.0 if placeholder else 2.0)
+            col_w = int(iw * scale) + 2
+            box_h = int(ih * scale) + 2
+            pm = pm.scaled(col_w - 2, box_h - 2, Qt.KeepAspectRatio,
+                           Qt.SmoothTransformation)
+        self.backdrop.setFixedWidth(col_w)
+        self.backdrop.setFixedHeight(box_h)
+        if pm is not None and not pm.isNull():  # a text state has no picture
+            self.backdrop.setPixmap(pm)
 
     def _on_metadata(self, key: str, meta: Dict[str, Any]) -> None:
         if self._current is None:
@@ -4062,10 +4511,13 @@ class DetailPanel(QScrollArea):
             return
         if not meta:
             # Every provider missed (negative-cached result). Clear the
-            # placeholder instead of leaving "Loading metadata…" forever.
+            # placeholders instead of leaving them on "Loading…" forever.
             if not getattr(self._current, "synopsis", ""):
                 self.synopsis.setText(tr(
                     "No metadata found — try 🔍 Identify to search by title."))
+            if not self._expected_artwork_url:
+                self._set_backdrop_state(tr('No artwork available'))
+                self._scale_backdrop()
             return
         # Canonical original title from the provider (e.g. missav's Japanese
         # original for a Chinese-translated playlist name) becomes the dim
@@ -4099,10 +4551,18 @@ class DetailPanel(QScrollArea):
         self.meta_lbl.setText(
             f"{year}  •  ★ {rating:.1f}  •  {', '.join(genres) if genres else '—'}"
         )
-        bd = getattr(self._current, "backdrop", "") or getattr(self._current, "poster", "")
-        if bd and (not self.backdrop.pixmap() or self.backdrop.pixmap().isNull()):
-            self._expected_artwork_url = bd
-            self._manager.fetch_artwork(bd, self._on_artwork)
+        # Metadata may have brought a poster and/or a still. The poster is
+        # THE picture: it is fetched when it is not what is on show (or on its
+        # way) for this item. It used to be fetched only while the label was
+        # still empty and with the still first in line — so a poster that was
+        # still downloading got dropped for the still.
+        picture, still = _picture_urls(self._current)
+        if picture and picture != self._expected_artwork_url:
+            self._expected_artwork_url = picture
+            self._set_backdrop_state(tr('Loading artwork…'))
+            self._scale_backdrop()
+            self._manager.fetch_artwork(picture, self._on_artwork)
+        self._show_still("" if isinstance(self._current, Series) else still)
 
     # -- Identify (manual metadata match) + AI translate --------------------
     def _on_identify_clicked(self) -> None:
@@ -4209,8 +4669,10 @@ class DetailPanel(QScrollArea):
             # Replace whatever artwork state with the matched cover.
             item.backdrop = ""
             self._expected_artwork_url = poster
-            self.backdrop.setText(tr('Loading artwork…'))
-            self.backdrop.setPixmap(QPixmap())
+            self._show_still("")
+            self._set_backdrop_state(tr('Loading artwork…'))
+            self._artwork_pm = None  # the previous cover must not come back on a resize
+            self._scale_backdrop()
             self._manager.fetch_artwork(poster, self._on_artwork)
             self.artwork_found.emit(item, poster)
         self._identify_clear.setVisible(True)
@@ -4223,8 +4685,10 @@ class DetailPanel(QScrollArea):
         self.title2_found.emit(self._current, "")
         self.artwork_reset.emit(self._current)
         self.subtitle.setText("")
-        self.backdrop.setText(tr('No artwork available'))
-        self.backdrop.setPixmap(QPixmap())
+        self._set_backdrop_state(tr('No artwork available'))
+        self._show_still("")
+        self._artwork_pm = None  # the cleared cover must not come back on a resize
+        self._scale_backdrop()
         self._expected_artwork_url = ""
         if not getattr(self._current, "synopsis", ""):
             self.synopsis.setText(tr("No metadata found — try 🔍 Identify to search by title."))
@@ -4310,6 +4774,10 @@ class DetailPanel(QScrollArea):
             self.download_requested.emit((ep, self._current))
         elif chosen == act_season:
             self.download_season_requested.emit(self._current, season)
+
+    def _on_play_clicked(self) -> None:
+        if self._current is not None:
+            self.play_requested.emit(self._current)
 
     def _on_close(self) -> None:
         """Hide the panel — the host tab also clears the grid selection."""
@@ -4548,8 +5016,10 @@ class IPTVTab(QWidget):
         pl_layout.addWidget(self._player)
         splitter.addWidget(player_col)
 
-        # Detail/metadata panel — a separate zone overlaid on the player's video
-        # area. It shows on selection and disappears when content starts playing.
+        # Detail/metadata panel — a separate zone that takes over the player's
+        # whole picture area. It shows on selection, disappears when content
+        # starts playing, and — selected again while something IS playing —
+        # covers the picture until the user closes it.
         # The LLM accessor closure reads the LIVE config so Translate appears
         # as soon as an AI key is configured (reload_config replaces _config).
         self._detail = DetailPanel(
@@ -4568,7 +5038,7 @@ class IPTVTab(QWidget):
         self._list.download_requested.connect(self._on_download_requested)
         self._detail.setParent(self._player)
         self._detail.hide()
-        self._player.installEventFilter(self)
+        self._player.video_stack.installEventFilter(self)
         # Content needs enough width for a 3×3 poster grid; the player pane
         # gets the remainder. Sidebar stays narrow (tree only).
         splitter.setStretchFactor(0, 1)
@@ -4767,7 +5237,7 @@ class IPTVTab(QWidget):
                           or sig == self._shown_playlist_sig):
             return
         self._sidebar_sigs[pl.source_id] = sig
-        self._rebuild_sidebar()
+        self._rebuild_sidebar(changed=pl.source_id)
         if first or pl.source_id == self._current_source_id:
             self._show_section(self._current_section, self._current_category,
                                self._current_source_id, year=self._current_year)
@@ -4908,24 +5378,31 @@ class IPTVTab(QWidget):
 
     # -- detail/metadata overlay --------------------------------------------
     def eventFilter(self, obj, event):  # noqa: N802
-        """Reposition the metadata overlay when the player pane resizes."""
-        if obj is self._player and event.type() == QEvent.Resize:
+        """Keep the info view glued to the player's picture area.
+
+        The VIDEO STACK is watched, not the player: the stack also resizes
+        when the control bar under it grows or shrinks (the now-playing
+        strip, a status line that wraps), and during the player's own resize
+        event the layout has not given the stack its new size yet."""
+        if (obj is self._player.video_stack
+                and event.type() in (QEvent.Resize, QEvent.Move)):
             self._layout_detail_overlay()
         return super().eventFilter(obj, event)
 
     def _layout_detail_overlay(self) -> None:
-        """Float the detail panel over the player's video area (left portion).
+        """The info view takes over the player's WHOLE picture area.
 
-        It never covers the control bar, and it hides on play so it never sits
-        on top of active video."""
+        It never covers the control bar. It hides as soon as something starts
+        playing (the player gets the area back); selected again while
+        something IS playing, it covers the picture — raise_() puts it above
+        the native mpv/VLC window — and playback goes on underneath until the
+        user closes it."""
         vs = self._player.video_stack
         if vs is None:
             return
         # Position relative to the PlayerWidget (the detail's parent).
         origin = vs.mapTo(self._player, QPoint(0, 0))
-        # Wider panel so the backdrop image fits comfortably with margins.
-        w = min(560, max(360, vs.width() * 2 // 5))
-        self._detail.setGeometry(origin.x(), origin.y(), w, vs.height())
+        self._detail.setGeometry(origin.x(), origin.y(), vs.width(), vs.height())
         self._detail.raise_()
 
     # -- sidebar -------------------------------------------------------------
@@ -4983,67 +5460,102 @@ class IPTVTab(QWidget):
         current = self._tree.currentItem()
         return expanded, (current.data(0, Qt.UserRole) if current else None)
 
-    def _rebuild_sidebar(self) -> None:
+    def _rebuild_sidebar(self, changed: Optional[str] = None) -> None:
         """Source -> Section -> Category.
 
         Every enabled source is listed at once (they all stay loaded), so
-        moving between providers is just a click instead of a reload."""
+        moving between providers is just a click instead of a reload.
+
+        ``changed`` is the id of the ONE source whose playlist just published:
+        only its own top-level subtree is rebuilt then, in place. Building a
+        big provider's subtree costs 0.3-0.4 s on the GUI thread (3,572
+        categories, each with year nodes), and the startup sweep publishes
+        several small sources right after the big one — each used to rebuild
+        EVERY source again (measured 2026-12-12 under the app stylesheet:
+        five full rebuilds, ~1 s of stalls right after launch)."""
         expanded, selected = self._tree_state()
-        self._tree.clear()
         sources = [s for s in self._manager.sources if s.enabled]
         loaded = set(self._manager.loaded_source_ids())
         # With a single source the extra level is pure friction — expand it.
         only_one = len(sources) == 1
+        ids = [s.id for s in sources]
 
-        for src in sources:
-            key = (src.id, "", "")
-            top = QTreeWidgetItem([src.name])
-            top.setData(0, Qt.UserRole, key)
-            self._tree.addTopLevelItem(top)
-            if src.id not in loaded:
-                top.setText(0, f"{src.name}  (loading…)")
-                continue
-            pl = self._manager.playlist_for(src.id)
-            top.setText(0, f"{src.name} ({pl.total if pl else 0})")
-            for sid, label in self._SECTIONS:
-                sec_key = (src.id, sid, "")
-                sec = QTreeWidgetItem([f"{label} ({self._section_count(sid, src.id)})"])
-                sec.setData(0, Qt.UserRole, sec_key)
-                top.addChild(sec)
-                if sid in (SECTION_LIVE, SECTION_MOVIES, SECTION_SERIES):
-                    # Movies/Series sub-group each category by release year in
-                    # year mode. Years hang UNDER the category so the
-                    # provider's own separation (e.g. "Movie VOD" vs
-                    # "XXX VOD") survives; a year node is a 4-tuple
-                    # (src, section, category, year).
-                    by_year = (sid in (SECTION_MOVIES, SECTION_SERIES)
-                               and self._group_mode() == "year")
-                    # One pass over the section — NOT years_for per category
-                    # (thousands of categories x the full section each time).
-                    year_map = (self._manager.years_by_category(sid, src.id)
-                                if by_year else {})
-                    for cat in self._manager.categories_for(sid, src.id):
-                        child = QTreeWidgetItem([f"{cat.name} ({cat.count})"])
-                        child.setData(0, Qt.UserRole, (src.id, sid, cat.name))
-                        sec.addChild(child)
-                        if by_year:
-                            for yc in year_map.get(cat.name, []):
-                                self._add_year_or_bulk_node(
-                                    child, src.id, sid, cat.name, yc, expanded)
-                            child.setExpanded((src.id, sid, cat.name) in expanded)
-                        else:
-                            # Category mode: if the category itself is too
-                            # large, add bulk children directly under it.
-                            self._add_bulk_nodes_if_needed(
-                                child, src.id, sid, cat.name, "",
-                                cat.count, expanded)
-                sec.setExpanded(sec_key in expanded)
-            top.setExpanded(only_one or key in expanded
-                            or src.id == self._current_source_id)
+        if changed in ids and self._tree_top_level_ids() == ids:
+            # In-place swap: same sources in the same order, one of them new.
+            idx = ids.index(changed)
+            # Qt moves the selection on to the next source when the removed
+            # node was the CURRENT one (a nested current node just becomes
+            # invalid); that node's key always survives the swap, so the
+            # restore below brings the selection back either way.
+            old = self._tree.takeTopLevelItem(idx)  # the tree no longer owns it
+            del old                                 # ...so its subtree dies here
+            top = QTreeWidgetItem([sources[idx].name])
+            top.setData(0, Qt.UserRole, (changed, "", ""))
+            self._tree.insertTopLevelItem(idx, top)
+            self._fill_source_node(top, sources[idx], loaded, expanded, only_one)
+        else:
+            self._tree.clear()
+            for src in sources:
+                top = QTreeWidgetItem([src.name])
+                top.setData(0, Qt.UserRole, (src.id, "", ""))
+                self._tree.addTopLevelItem(top)
+                self._fill_source_node(top, src, loaded, expanded, only_one)
 
         if selected is not None:
             self._select_tree_node(selected)
         self._rebuild_section_chips()
+
+    def _tree_top_level_ids(self) -> List[str]:
+        ids = []
+        for i in range(self._tree.topLevelItemCount()):
+            key = tuple(self._tree.topLevelItem(i).data(0, Qt.UserRole) or ())
+            ids.append(key[0] if key else "")
+        return ids
+
+    def _fill_source_node(self, top: QTreeWidgetItem, src: Any, loaded: set,
+                          expanded: set, only_one: bool) -> None:
+        """Build one source's sections/categories under its (attached) node."""
+        key = (src.id, "", "")
+        if src.id not in loaded:
+            top.setText(0, f"{src.name}  (loading…)")
+            return
+        pl = self._manager.playlist_for(src.id)
+        top.setText(0, f"{src.name} ({pl.total if pl else 0})")
+        for sid, label in self._SECTIONS:
+            sec_key = (src.id, sid, "")
+            sec = QTreeWidgetItem([f"{label} ({self._section_count(sid, src.id)})"])
+            sec.setData(0, Qt.UserRole, sec_key)
+            top.addChild(sec)
+            if sid in (SECTION_LIVE, SECTION_MOVIES, SECTION_SERIES):
+                # Movies/Series sub-group each category by release year in
+                # year mode. Years hang UNDER the category so the
+                # provider's own separation (e.g. "Movie VOD" vs
+                # "XXX VOD") survives; a year node is a 4-tuple
+                # (src, section, category, year).
+                by_year = (sid in (SECTION_MOVIES, SECTION_SERIES)
+                           and self._group_mode() == "year")
+                # One pass over the section — NOT years_for per category
+                # (thousands of categories x the full section each time).
+                year_map = (self._manager.years_by_category(sid, src.id)
+                            if by_year else {})
+                for cat in self._manager.categories_for(sid, src.id):
+                    child = QTreeWidgetItem([f"{cat.name} ({cat.count})"])
+                    child.setData(0, Qt.UserRole, (src.id, sid, cat.name))
+                    sec.addChild(child)
+                    if by_year:
+                        for yc in year_map.get(cat.name, []):
+                            self._add_year_or_bulk_node(
+                                child, src.id, sid, cat.name, yc, expanded)
+                        child.setExpanded((src.id, sid, cat.name) in expanded)
+                    else:
+                        # Category mode: if the category itself is too
+                        # large, add bulk children directly under it.
+                        self._add_bulk_nodes_if_needed(
+                            child, src.id, sid, cat.name, "",
+                            cat.count, expanded)
+            sec.setExpanded(sec_key in expanded)
+        top.setExpanded(only_one or key in expanded
+                        or src.id == self._current_source_id)
 
     def _add_year_or_bulk_node(self, parent: QTreeWidgetItem, src_id: str,
                                sid: str, cat_name: str, yc, expanded: set) -> None:
@@ -5428,8 +5940,8 @@ class IPTVTab(QWidget):
         super().keyPressEvent(event)
 
     def _play_item(self, item: Any) -> None:
-        # Metadata overlay is a separate zone over the idle player — once
-        # content starts playing it gets out of the way so video is unobstructed.
+        # The info view is a separate zone over the player — starting playback
+        # hands the whole picture area back, so the view goes away first.
         self._detail.hide()
         name = getattr(item, "name", "") or getattr(item, "display_name", "")
         status = f"Loading {name}…" if name else "Loading stream…"

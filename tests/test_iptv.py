@@ -3487,6 +3487,81 @@ def test_sidebar_rebuild_preserves_expansion_and_selection(tmp_path):
     _close_tab(tab)
 
 
+def test_sidebar_incremental_rebuild_preserves_selection_and_expansion(tmp_path):
+    """The publish path swaps ONE source's subtree in place. The snapshot and
+    restore of expanded/current nodes must behave exactly like the full
+    rebuild — also when the selected node sits INSIDE the replaced subtree
+    (review 2026-12-12: nothing pinned that)."""
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    tab._rebuild_sidebar()
+    src_b = tab._tree.topLevelItem(1)
+    live_b = _child_by_key(src_b, ("b", SECTION_LIVE, ""))
+    src_b.setExpanded(True)
+    live_b.setExpanded(True)
+    cat_b = _child_by_key(live_b, ("b", SECTION_LIVE, "Sport"))
+    tab._tree.setCurrentItem(cat_b)
+
+    tab._rebuild_sidebar(changed="b")  # source B just published
+
+    src_b2 = tab._tree.topLevelItem(1)
+    assert src_b2 is not src_b  # the subtree really was replaced
+    live_b2 = _child_by_key(src_b2, ("b", SECTION_LIVE, ""))
+    assert src_b2.isExpanded() and live_b2.isExpanded()
+    cur = tab._tree.currentItem()
+    assert cur is not None and _node_key(cur) == ("b", SECTION_LIVE, "Sport")
+    selected = tab._tree.selectedItems()
+    assert len(selected) == 1 and _node_key(selected[0]) == ("b", SECTION_LIVE, "Sport")
+    # A current SOURCE node: Qt moves the selection on to the next source
+    # when that node itself is removed, and the restore brings it back.
+    tab._tree.setCurrentItem(src_b2)
+    tab._rebuild_sidebar(changed="b")
+    cur = tab._tree.currentItem()
+    assert cur is not None and _node_key(cur) == ("b", "", "")
+    _close_tab(tab)
+
+
+def test_sidebar_incremental_rebuild_selects_nothing_for_a_vanished_node(tmp_path):
+    """The selected category disappeared in the new publish: the full rebuild
+    ends with nothing selected, and so must the in-place swap. Qt only moves
+    the selection on to a neighbouring source when the removed node was the
+    CURRENT one (a nested current node just becomes invalid — probed
+    2026-12-12), and a current source node always gets its key back from the
+    restore below. The third source is what a neighbour would be."""
+    from config import IPTVSourceConfig
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    tab._manager.sources.append(
+        IPTVSourceConfig(id="c", name="Provider C", kind="m3u_url", url="http://c/p.m3u"))
+    pl_c = Playlist(source_id="c")
+    pl_c.channels.append(Channel(id=make_id("c", "Docs"), name="c chan",
+                                 url="http://c/1.ts", group="Docs", section=SECTION_LIVE))
+    pl_c.categories = [Category(name="Docs", section=SECTION_LIVE, count=1)]
+    tab._manager._playlists["c"] = pl_c
+    tab._rebuild_sidebar()
+    assert tab._tree.topLevelItemCount() == 3
+
+    live_b = _child_by_key(tab._tree.topLevelItem(1), ("b", SECTION_LIVE, ""))
+    tab._tree.setCurrentItem(_child_by_key(live_b, ("b", SECTION_LIVE, "Sport")))
+    pl = tab._manager._playlists["b"]
+    pl.channels[0].group = "Tennis"
+    pl.categories = [Category(name="Tennis", section=SECTION_LIVE, count=1)]
+
+    tab._rebuild_sidebar(changed="b")
+
+    live_b = _child_by_key(tab._tree.topLevelItem(1), ("b", SECTION_LIVE, ""))
+    assert _node_key(_child_by_key(live_b, ("b", SECTION_LIVE, "Tennis"))) == (
+        "b", SECTION_LIVE, "Tennis")
+    assert tab._tree.currentItem() is None       # NOT the next source
+    assert tab._tree.selectedItems() == []
+    # The full rebuild behaves the same for a node that no longer exists.
+    tab._tree.setCurrentItem(_child_by_key(live_b, ("b", SECTION_LIVE, "Tennis")))
+    pl.channels[0].group = "Golf"
+    pl.categories = [Category(name="Golf", section=SECTION_LIVE, count=1)]
+    tab._rebuild_sidebar()
+    assert tab._tree.currentItem() is None
+    assert tab._tree.selectedItems() == []
+    _close_tab(tab)
+
+
 def test_refresh_source_applies_epg_url_override(tmp_path):
     """A per-source EPG URL fills in when the playlist declares no url-tvg."""
     from iptv.manager import IPTVManager
@@ -6557,6 +6632,581 @@ def test_load_priority_guard_reference_counted():
         assert calls == [True, False]  # restored when the LAST guard exits
 
 
+# -- UI responsiveness: bulk IPTV work must not block the GUI thread ---------
+# Measured 2026-12-12 on a real 278k-programme guide and a 78k-entry playlist:
+# selecting that source left the UI thread blocked for seconds to minutes. The
+# causes, each pinned below: per-tile guide reads were full table scans ON the
+# GUI thread; the list view ran them per ROW and resized a column per cell; a
+# scrollbar flip-flop re-ran the artwork pass ~1,900 times; background parses
+# held the GIL in 5 ms slices; one json call covered a whole 52 MB payload.
+
+_EPG_SQL = {
+    "now": 'SELECT title, start, "end" FROM epg WHERE channel_id=? AND start<=? AND "end">? '
+           "ORDER BY start LIMIT 1",
+    "next": 'SELECT title, start, "end" FROM epg WHERE channel_id=? AND start>? '
+            "ORDER BY start LIMIT 1",
+    "has": "SELECT 1 FROM epg WHERE channel_id=? LIMIT 1",
+    "guide": 'SELECT start, "end", title, "desc" FROM epg WHERE channel_id=? AND "end">? '
+             "AND start<? ORDER BY start LIMIT ?",
+}
+
+
+def _query_plan(cache, sql, *args):
+    rows = cache._conn().execute("EXPLAIN QUERY PLAN " + sql, args).fetchall()
+    return " | ".join(r[-1] for r in rows)
+
+
+def test_cache_epg_reads_use_the_channel_index(tmp_path):
+    """Every per-channel guide read must be an index SEARCH. Without the index
+    each was a full table scan — 65 ms per query on a real 278k-programme
+    guide, two per visible live tile, on the GUI thread."""
+    cache = IPTVCache(str(tmp_path))
+    now = time.time()
+    args = {"now": ("c1", now, now), "next": ("c1", now), "has": ("c1",),
+            "guide": ("c1", now, now + 3600, 30)}
+    assert cache.epg_index_ready is True  # a fresh database is indexed at once
+    for name, sql in _EPG_SQL.items():
+        plan = _query_plan(cache, sql, *args[name])
+        assert "SCAN epg" not in plan, (name, plan)
+        assert "idx_epg_channel_start" in plan, (name, plan)
+
+
+def test_cache_epg_index_migration_builds_off_thread(tmp_path, monkeypatch):
+    """A database from before the index must not be sorted on the thread that
+    constructs the cache (the GUI thread): the build is scheduled, and it
+    lands."""
+    from iptv import cache as cache_mod
+    monkeypatch.setattr(cache_mod, "_EPG_INDEX_BUILD_DELAY", 0.01)
+    now = time.time()
+    old = IPTVCache(str(tmp_path))
+    old.save_epg("url", [{"channel_id": "c1", "start": int(now - 60),
+                          "end": int(now + 600), "title": "Show", "desc": ""}])
+    old._conn().execute("DROP INDEX idx_epg_channel_start")
+    old._conn().commit()
+    old.close()
+
+    cache = IPTVCache(str(tmp_path))  # what the GUI thread runs at startup
+    try:
+        assert cache.epg_index_ready is False  # NOT built synchronously
+        assert cache._epg_index_exists(cache._conn()) is False
+        assert cache.epg_now_next("c1")["now"] == "Show"  # the cache itself still answers
+        assert _wait_for(lambda: cache.epg_index_ready, timeout=10.0)
+        assert cache._epg_index_exists(cache._conn()) is True
+        assert "idx_epg_channel_start" in _query_plan(cache, _EPG_SQL["now"], "c1", now, now)
+    finally:
+        cache.close()
+
+
+def test_manager_epg_reads_wait_for_the_index_and_are_not_memoized(tmp_path):
+    """While the index is still being built the manager answers "no guide
+    data" WITHOUT touching SQLite — and must not memoize that answer, or the
+    tiles would stay blank after the index landed."""
+    mgr, _pl = _manager_with_playlist(tmp_path)
+    now = time.time()
+    mgr.cache.save_epg("url", [{"channel_id": "c1", "start": int(now - 60),
+                                "end": int(now + 600), "title": "On Air", "desc": ""}])
+    mgr.cache._epg_index_ready = False
+    try:
+        with mock.patch.object(mgr.cache, "epg_has_channel",
+                               side_effect=AssertionError("table scan while unindexed")):
+            assert mgr.epg_channel_id("c1") == ""
+            assert mgr.epg_now_next_for("c1") == {"now": "", "next": ""}
+            assert mgr.epg_now_next("c1") == {"now": "", "next": ""}
+            assert mgr.epg_guide_for("c1")["programmes"] == []
+        assert "c1" not in mgr._epg_id_cache
+        mgr.cache._epg_index_ready = True
+        assert mgr.epg_channel_id("c1") == "c1"
+        assert mgr.epg_now_next_for("c1")["now"] == "On Air"
+    finally:
+        mgr.shutdown()
+
+
+def test_epg_update_reports_success_even_if_the_index_check_is_deferred(tmp_path):
+    """The guide update path (download → parse → save → ensure index) still
+    reports success and the count; a busy database during the post-save index
+    check must not turn a committed guide into a reported failure."""
+    import sqlite3
+    from iptv.cache import IPTVCache as Cache
+    from iptv.epg import EPGManager
+    cache = Cache(str(tmp_path))
+    epg = EPGManager(cache)
+    now = time.time()
+    fmt = lambda t: time.strftime("%Y%m%d%H%M%S", time.gmtime(t)) + " +0000"
+    xml = ('<tv><channel id="c1"><display-name>Chan</display-name></channel>'
+           f'<programme start="{fmt(now - 60)}" stop="{fmt(now + 600)}" channel="c1">'
+           '<title>On Air</title></programme></tv>')
+
+    class _Resp:
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, _n):
+            yield xml.encode("utf-8")
+
+        def close(self):
+            pass
+
+    got = []
+    with mock.patch.object(requests, "get", return_value=_Resp()), \
+            mock.patch.object(cache, "ensure_epg_index",
+                              side_effect=sqlite3.OperationalError("database is locked")):
+        t = epg.update_async("http://x/guide.xmltv", on_done=lambda ok, n: got.append((ok, n)))
+        t.join(timeout=10)
+    assert got == [(True, 1)]
+    assert epg.channels_version == 1
+    assert cache.epg_now_next("c1")["now"] == "On Air"
+    cache.close()
+
+
+def test_cache_epg_index_build_never_gives_up(tmp_path, monkeypatch):
+    """Without the index the manager answers "no guide data", and nothing else
+    retries the build: after six failed attempts the guide used to stay hidden
+    for the whole session (a full or read-only database fails on every launch).
+    The loop keeps trying — fast backoff, then once a minute — so the guide
+    returns as soon as the database is writable again."""
+    import sqlite3
+    from iptv import cache as cache_mod
+    cache = IPTVCache(str(tmp_path))
+    tries, sleeps = [], []
+    real = cache.ensure_epg_index
+
+    def flaky():
+        tries.append(1)
+        if len(tries) < 9:  # past the old six attempts
+            raise sqlite3.OperationalError("attempt to write a readonly database")
+        return real()
+    monkeypatch.setattr(cache, "ensure_epg_index", flaky)
+    monkeypatch.setattr(cache_mod, "_sleep", sleeps.append)
+    cache._epg_index_ready = False
+    cache._build_epg_index_loop()  # returns only once the index exists
+    assert cache.epg_index_ready
+    assert len(tries) == 9
+    # The startup delay, then a backoff that grows 5 s per failed attempt.
+    # (nine tries = eight failed attempts, delays 5 s x attempt)
+    assert sleeps == [1.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0]
+    cache.close()
+
+
+def test_cache_epg_index_loop_stops_when_a_guide_save_won(tmp_path, monkeypatch):
+    """`ensure_epg_index` also runs after every guide save. When that built
+    the index first, the loop must notice at its next iteration and end
+    instead of trying again."""
+    import sqlite3
+    from iptv import cache as cache_mod
+    cache = IPTVCache(str(tmp_path))
+    calls = []
+
+    class LoopIgnoredTheFlag(BaseException):
+        """Not an Exception on purpose: the loop swallows Exception."""
+
+    def save_got_there_first():
+        calls.append(1)
+        if len(calls) > 2:
+            raise LoopIgnoredTheFlag("the loop kept trying after the index was there")
+        cache._epg_index_ready = True  # what save_epg -> ensure_epg_index did
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(cache, "ensure_epg_index", save_got_there_first)
+    monkeypatch.setattr(cache_mod, "_sleep", lambda s: None)
+    cache._epg_index_ready = False
+    cache._build_epg_index_loop()
+    assert calls == [1]  # one failed attempt, then the flag check ended it
+    cache.close()
+
+
+def test_cache_constructs_even_when_no_thread_can_be_started(tmp_path, monkeypatch):
+    """The index-build thread is started from `IPTVCache.__init__`, i.e. from
+    the GUI thread that builds the Play tab. Under thread exhaustion that
+    start raises RuntimeError — it must not take the whole tab down: build
+    the index inline, once (review 2026-12-12)."""
+    import threading
+    from iptv import cache as cache_mod
+    now = time.time()
+    old = IPTVCache(str(tmp_path))
+    old.save_epg("url", [{"channel_id": "c1", "start": int(now - 60),
+                          "end": int(now + 600), "title": "Show", "desc": ""}])
+    old._conn().execute("DROP INDEX idx_epg_channel_start")
+    old._conn().commit()
+    old.close()
+
+    with mock.patch.object(threading, "Thread",
+                           side_effect=RuntimeError("can't start new thread")):
+        cache = IPTVCache(str(tmp_path))
+    try:
+        assert cache.epg_index_ready is True  # built inline, not left pending
+        assert cache._epg_index_exists(cache._conn()) is True
+        assert "idx_epg_channel_start" in _query_plan(cache, _EPG_SQL["now"], "c1", now, now)
+    finally:
+        cache.close()
+
+
+def test_cache_index_thread_failure_still_survives_a_busy_database(tmp_path):
+    """The inline fallback meets a locked database: the cache still
+    constructs — the index just stays pending, and a later guide save
+    retries it (save_epg -> ensure_epg_index)."""
+    import sqlite3
+    import threading
+    from iptv import cache as cache_mod
+    now = time.time()
+    old = IPTVCache(str(tmp_path))
+    old.save_epg("url", [{"channel_id": "c1", "start": int(now - 60),
+                          "end": int(now + 600), "title": "Show", "desc": ""}])
+    old._conn().execute("DROP INDEX idx_epg_channel_start")
+    old._conn().commit()
+    old.close()
+
+    with mock.patch.object(threading, "Thread",
+                           side_effect=RuntimeError("can't start new thread")):
+        with mock.patch.object(cache_mod.IPTVCache, "ensure_epg_index",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            cache = IPTVCache(str(tmp_path))
+    try:
+        assert cache.epg_index_ready is False
+    finally:
+        cache.close()
+
+
+def test_default_data_dir_honours_the_test_override(monkeypatch, tmp_path):
+    """tests/conftest.py points the default IPTV data dir at a temp dir — the
+    suite used to open (and migrate) the user's real cache database."""
+    from iptv import cache as cache_mod
+    monkeypatch.setenv("DF_IPTV_DATA_DIR", str(tmp_path / "iptv"))
+    assert cache_mod.default_data_dir() == str(tmp_path / "iptv")
+    monkeypatch.delenv("DF_IPTV_DATA_DIR")
+    assert cache_mod.default_data_dir().endswith(os.path.join(".deeptorrent", "iptv"))
+
+
+def test_playlist_payload_codec_matches_json():
+    """The piecewise playlist-payload codec must be indistinguishable from
+    json.dumps / json.loads: the on-disk format did not change, so caches
+    written by older builds load through it and vice versa."""
+    import json
+    import random
+    from iptv import cache as cache_mod
+    rng = random.Random(20261212)
+
+    def value(depth=0):
+        r = rng.random()
+        if depth > 2 or r < 0.3:
+            return rng.choice([rng.randint(-10 ** 9, 10 ** 9), rng.random(), True, False,
+                               None, "", 'q"uo\\te', "中文 🎬", "a,b}]{:"])
+        if r < 0.65:
+            return {"": value(depth + 1), "k'\"": value(depth + 1)}
+        return [value(depth + 1) for _ in range(rng.randint(0, 4))]
+
+    for _ in range(400):
+        payload = {rng.choice(["channels", "movies", "series", "url_tvg", "x"]): value()
+                   for _ in range(rng.randint(0, 5))}
+        text = cache_mod._dumps_payload(payload)
+        assert text == json.dumps(payload, ensure_ascii=False)
+        assert cache_mod._loads_payload(text) == json.loads(text) == payload
+
+    # A range of list sizes, each compared as TEXT.
+    for n in (0, 1, 1999, 2000, 2001, 4500):
+        payload = {"movies": [{"id": f"m{i}", "n": "片名" * 3} for i in range(n)], "url_tvg": "u"}
+        assert cache_mod._dumps_payload(payload) == json.dumps(payload, ensure_ascii=False)
+        assert cache_mod._loads_payload(cache_mod._dumps_payload(payload)) == payload
+    # A multi-megabyte list whose elements contain separators and brackets.
+    # A wrong separator between elements is still VALID JSON, so a round trip
+    # cannot see it — this has to be a text comparison (review 2026-12-12).
+    payload = {"series": [{"id": f"s{i}", "blurb": "x" * 1000, "eps": ["a,b]", "c]d"]}
+                          for i in range(1500)],
+               "channels": [], "movies": [], "categories": [], "url_tvg": ""}
+    text = cache_mod._dumps_payload(payload)
+    assert len(text) > 1_500_000
+    assert text == json.dumps(payload, ensure_ascii=False)
+    assert cache_mod._loads_payload(text) == payload
+
+    # Whitespace-insensitive, nested lists inside elements, strict about shape.
+    assert cache_mod._loads_payload(
+        ' { "a" : [ 1 , 2 ] , "b" : { } , "c" : [ ] } ') == {"a": [1, 2], "b": {}, "c": []}
+    assert cache_mod._loads_payload('{"x": [[1, 2], {"y": 3}]}') == {"x": [[1, 2], {"y": 3}]}
+    assert cache_mod._dumps_payload({}) == "{}"
+    for bad in ("", "[]", "{", '{"a"}', '{"a":}', '{"a":[1,}', '{"a":1 "b":2}', "{1:2}",
+                "null", '{"a":]', '{"a":[,1]}',
+                # exactly as strict as json.loads: no trailing comma, no tail
+                '{"a":1,}', '{"a":[1,2,]}', '{"a":1,,"b":2}', '{"a":1} x', '{"a":1}]',
+                '{"a":[1,]} trailing'):
+        with pytest.raises(Exception):
+            cache_mod._loads_payload(bad)
+    # Non-string keys fall back to json's own coercion.
+    assert cache_mod._dumps_payload({1: 2, "b": [1]}) == '{"1": 2, "b": [1]}'
+
+
+def test_playlist_cache_encodes_and_decodes_in_small_pieces(tmp_path, monkeypatch):
+    """No single json call may cover a whole big payload: one C call holds the
+    GIL for its entire duration (measured 0.64 s to load a real 52 MB payload)
+    and no switch interval can interrupt it."""
+    from iptv import cache as cache_mod
+    n = 4007
+    big = "s" * 4000   # heavy entries: the bound must be on SIZE, not on count
+    payload = {"movies": [{"id": f"m{i}", "name": f"片名 {i}"} for i in range(n)],
+               "series": [{"id": f"s{i}", "episodes": [big] * 2} for i in range(250)],
+               "channels": [], "categories": [], "url_tvg": ""}
+    encoded, spans = [], []
+
+    real_encode = cache_mod._json_encoder.encode
+
+    def spy_encode(o):
+        out = real_encode(o)
+        encoded.append(len(out))
+        assert not isinstance(o, list) or not o, "a list must be encoded element by element"
+        return out
+
+    real_scan = cache_mod._json_scanner
+
+    def spy_scan(text, idx):
+        obj, end = real_scan(text, idx)
+        spans.append(end - idx)
+        return obj, end
+
+    monkeypatch.setattr(cache_mod._json_encoder, "encode", spy_encode)
+    monkeypatch.setattr(cache_mod, "_json_scanner", spy_scan)
+    cache = IPTVCache(str(tmp_path))
+    cache.save_playlist("s1", payload, url_tvg="")
+    # One encoder call per element plus the small scalars — never a whole list
+    # in one call, and no single call's output anywhere near the old count-based
+    # chunks (a 2,000-entry chunk of heavy entries was 10.5 MB / 102 ms).
+    largest = len(real_encode(payload["series"][0]))
+    assert len(encoded) >= n + 250
+    assert max(encoded) <= largest + 10, max(encoded)  # element-sized calls only
+
+    assert cache.load_playlist("s1") == payload
+    text = cache._conn().execute("SELECT payload FROM playlists WHERE source_id='s1'").fetchone()[0]
+    assert len(spans) >= n                    # one scanner call per list element
+    assert max(spans) * 20 < len(text)        # each covers a tiny slice of the payload
+    cache.close()
+
+
+def test_playlist_cache_reads_what_older_builds_wrote(tmp_path):
+    """A payload stored as one plain json.dumps() text (every cache written
+    before the piecewise codec) still loads."""
+    import json
+    payload = {"channels": [{"id": "c1", "name": "CNN", "url": "http://cnn", "logo": "",
+                             "tvg_id": "cnn", "tvg_name": "", "group": "News",
+                             "section": SECTION_LIVE, "extra": {}}],
+               "movies": [], "series": [], "categories": [], "url_tvg": "http://epg"}
+    cache = IPTVCache(str(tmp_path))
+    cache._conn().execute(
+        "INSERT INTO playlists(source_id, updated_at, url_tvg, payload) VALUES(?,?,?,?)",
+        ("s1", 1.0, "http://epg", json.dumps(payload, ensure_ascii=False)))
+    cache._conn().commit()
+    assert cache.load_playlist("s1") == payload
+    cache.close()
+
+
+def _gc_idle_and_on():
+    """Pre/postcondition of the GC-state tests: GC is a process-wide flag, and
+    a background worker of an earlier test may still be inside a bulk load —
+    wait for it, then assert (instead of failing on someone else's load)."""
+    import gc
+    from iptv import manager as mgr_mod
+    deadline = time.time() + 10
+    while mgr_mod._gc_defer_depth > 0 and time.time() < deadline:
+        time.sleep(0.01)
+    assert mgr_mod._gc_defer_depth == 0, "a bulk load from an earlier test never ended"
+    assert gc.isenabled(), "cyclic GC is disabled with no bulk load running"
+
+
+def test_cyclic_gc_deferred_is_nested_and_always_restored():
+    import gc
+    from iptv import manager as mgr_mod
+    _gc_idle_and_on()
+    with mgr_mod.cyclic_gc_deferred():
+        assert not gc.isenabled()
+        with mgr_mod.cyclic_gc_deferred():
+            assert not gc.isenabled()
+        assert not gc.isenabled()  # the inner exit must not resume early
+    assert gc.isenabled()
+    with pytest.raises(RuntimeError):
+        with mgr_mod.cyclic_gc_deferred():
+            raise RuntimeError("load failed")
+    _gc_idle_and_on()  # even when the load raises
+    gc.disable()           # a caller that had it off keeps it off
+    try:
+        with mgr_mod.cyclic_gc_deferred():
+            pass
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+
+
+def test_cyclic_gc_deferred_overlapping_threads_restore_gc():
+    """The common real-life shape: a source's refresh starts its guide update
+    while the startup sweep still holds the deferral — and the sweep finishes
+    FIRST. The thread that entered LAST is then the one that exits last; it
+    found GC already off and must not conclude that it should stay off (that
+    left GC disabled for the rest of the session — self-review 2026-12-12)."""
+    import gc
+    import threading
+    from iptv import manager as mgr_mod
+    _gc_idle_and_on()
+    errors = []
+    sweep_holds = threading.Event()
+    guide_inside = threading.Event()
+    sweep_out = threading.Event()
+
+    def guard(fn):
+        def run():
+            try:
+                fn()
+            except Exception as exc:  # surfaced through the main thread
+                errors.append(repr(exc))
+        return run
+
+    def sweep():
+        with mgr_mod.cyclic_gc_deferred():
+            assert not gc.isenabled()
+            sweep_holds.set()
+            assert guide_inside.wait(10), "guide thread never entered"
+            sweep_out.set()
+        # exits the deferral while the guide thread is still inside it
+
+    def guide():
+        assert sweep_holds.wait(10), "sweep never took the deferral"
+        with mgr_mod.cyclic_gc_deferred():
+            guide_inside.set()
+            assert sweep_out.wait(10), "sweep never released"
+            assert not gc.isenabled(), "resumed early, mid-guide-load"
+        # last one out: this exit must restore GC
+
+    threads = [threading.Thread(target=guard(fn), daemon=True) for fn in (sweep, guide)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+    assert not any(t.is_alive() for t in threads)
+    assert errors == []
+    _gc_idle_and_on()
+
+
+def test_cyclic_gc_deferral_has_a_time_budget():
+    """No open-ended suspension: the playlist paths defer GC around a WHOLE
+    load, network included, and a half-dead provider can keep one running for
+    hours (independent review 2026-12-12). Past the budget the collector runs
+    again for the rest of that load; the exit still restores the state."""
+    import gc
+    from iptv import manager as mgr_mod
+    _gc_idle_and_on()
+    with mock.patch.object(mgr_mod, "GC_DEFER_MAX_S", 0.2):
+        with mgr_mod.cyclic_gc_deferred():
+            assert not gc.isenabled()
+            assert mgr_mod._gc_defer_timer is not None
+            deadline = time.time() + 5
+            while not gc.isenabled() and time.time() < deadline:
+                time.sleep(0.01)
+            assert gc.isenabled()  # released mid-load by the budget
+            assert mgr_mod._gc_defer_expired
+        _gc_idle_and_on()
+    assert not mgr_mod._gc_defer_expired
+    assert mgr_mod._gc_defer_timer is None  # the exit cancelled the timer
+    # Well inside the budget nothing changes: off until the exit.
+    with mgr_mod.cyclic_gc_deferred():
+        assert not gc.isenabled()
+        with mgr_mod.cyclic_gc_deferred():
+            assert not gc.isenabled()
+    assert gc.isenabled()
+
+
+def test_cyclic_gc_deferral_survives_a_thread_shortage():
+    """The budget timer is best-effort: if no thread can be started the load
+    still runs, simply without a budget (review 2026-12-12)."""
+    import gc
+    import threading
+    from iptv import manager as mgr_mod
+    _gc_idle_and_on()
+    with mock.patch.object(threading, "Timer",
+                           side_effect=RuntimeError("can't start new thread")):
+        with mgr_mod.cyclic_gc_deferred():
+            assert not gc.isenabled()
+            assert mgr_mod._gc_defer_timer is None
+    _gc_idle_and_on()
+
+
+def test_epg_update_suspends_gc_only_around_parse_and_save(tmp_path):
+    """The guide worker covers the CPU-bound part (parse + save) with the GC
+    deferral and nothing else: the download can run for minutes and must not
+    keep the collector off. Pinned at the seams, on the real worker thread."""
+    import gc
+    from iptv import epg as epg_mod
+    from iptv.cache import IPTVCache as Cache
+    from iptv.epg import EPGManager
+    cache = Cache(str(tmp_path))
+    epg = EPGManager(cache)
+    now = time.time()
+    fmt = lambda t: time.strftime("%Y%m%d%H%M%S", time.gmtime(t)) + " +0000"
+    xml = ('<tv><channel id="c1"><display-name>Chan</display-name></channel>'
+           f'<programme start="{fmt(now - 60)}" stop="{fmt(now + 600)}" channel="c1">'
+           '<title>On Air</title></programme></tv>')
+    seen = {}
+
+    class _Resp:
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, _n):
+            seen["download"] = gc.isenabled()
+            yield xml.encode("utf-8")
+
+        def close(self):
+            pass
+
+    real_parse = epg_mod.parse_xmltv
+    real_save = cache.save_epg
+
+    def spy_parse(*a, **k):
+        seen["parse"] = gc.isenabled()
+        return real_parse(*a, **k)
+
+    def spy_save(*a, **k):
+        seen["save"] = gc.isenabled()
+        return real_save(*a, **k)
+
+    _gc_idle_and_on()  # the "download" reading below needs GC on beforehand
+    got = []
+    with mock.patch.object(requests, "get", return_value=_Resp()), \
+            mock.patch.object(epg_mod, "parse_xmltv", spy_parse), \
+            mock.patch.object(cache, "save_epg", spy_save):
+        t = epg.update_async("http://x/guide.xmltv", on_done=lambda ok, n: got.append((ok, n)))
+        t.join(timeout=10)
+    assert got == [(True, 1)]
+    assert seen == {"download": True, "parse": False, "save": False}
+    _gc_idle_and_on()
+    cache.close()
+
+
+def test_load_all_async_defers_gc_only_while_loading(tmp_path):
+    import gc
+    mgr = IPTVManager(sources=[PlaylistSource(id="s1", name="S1", kind="m3u_url",
+                                              url="http://x/s1.m3u")],
+                      data_dir=str(tmp_path))
+    seen = []
+
+    def fake_load(source, on_progress, on_done, use_cache):
+        seen.append(gc.isenabled())
+        raise RuntimeError("boom")  # a failed load must not leave GC suspended
+    with mock.patch.object(mgr, "_load_one", fake_load):
+        mgr.load_all_async(use_cache=False).join(timeout=10)
+    assert seen == [False]
+    _gc_idle_and_on()
+    mgr.shutdown()
+
+
+def test_main_shortens_the_gil_switch_interval():
+    """Background CPU work must yield to the UI thread: at CPython's default
+    5 ms slice the GUI thread was blocked 41 % of the time during a guide
+    parse; the knee measured between 2 ms and 5 ms."""
+    import sys
+    import main as df_main
+    old = sys.getswitchinterval()
+    try:
+        sys.setswitchinterval(0.005)
+        df_main._shorten_gil_switch_interval()
+        assert sys.getswitchinterval() == df_main.GIL_SWITCH_INTERVAL
+        assert 0 < df_main.GIL_SWITCH_INTERVAL < 0.002
+    finally:
+        sys.setswitchinterval(old)
+
+
 # -- grid comfort: chunked populate, no bulk sweep ---------------------------
 
 def _qt_app():
@@ -6608,6 +7258,307 @@ def test_grid_never_bulk_resolves_logo_less_entries():
     assert grid._logo_pending == {}
     assert grid._logo_tried == set()
     assert not hasattr(grid, "_sweep_queue")
+
+
+def test_grid_pack_slack_covers_the_scrollbar_extent():
+    """Tiles are sized for the viewport width minus a pack slack. The vertical
+    scrollbar takes its extent out of the viewport when it appears, so a slack
+    BELOW that extent makes tiles sized while it is hidden too wide once it
+    shows: Qt drops the last column, the extra row needs the scrollbar, the
+    resize handler sizes narrower tiles, they fit, it hides, the wide tiles
+    come back — a 7-row grid flipped ~1,900 times in 4 s with a 17 px
+    scrollbar (measured 2026-12-12). The slack therefore grows with the real
+    extent. Under the app stylesheet (10 px scrollbar, 12 px slack) the
+    constant wins and the tiles are exactly what they always were."""
+    from PySide6.QtWidgets import QStyle
+    from gui.iptv_tab import ContentGrid
+    app = _qt_app()
+    grid = ContentGrid(manager=mock.MagicMock())
+    grid.resize(600, 800)
+    grid.show()
+    app.processEvents()
+    try:
+        real_style = grid.style()
+        vp_w = grid.viewport().rect().width()   # the width the code sizes for
+        assert vp_w > 400
+
+        class _StyleWithExtent:
+            def __init__(self, extent):
+                self._extent = extent
+
+            def pixelMetric(self, metric, opt=None, widget=None):
+                if metric == QStyle.PM_ScrollBarExtent:
+                    return self._extent
+                return real_style.pixelMetric(metric, opt, widget)
+
+        def use_extent(extent):
+            grid.style = lambda: _StyleWithExtent(extent)
+            grid._recompute_tile_size()
+            return grid.iconSize().width()
+
+        spacing, ideal = grid.spacing(), grid._IDEAL_TILE_W
+
+        def tiles_as_before(viewport_w, slack):
+            """The sizing formula every build before 2026-12-12 used."""
+            cols = max(3, min(9, (viewport_w - spacing) // (ideal + spacing)))
+            return max(80, (viewport_w - (cols + 1) * spacing - slack) // cols)
+
+        # The app's scrollbar (10 px): unchanged tiles, the constant slack.
+        assert use_extent(10) == tiles_as_before(vp_w, grid._PACK_SLACK)
+        assert grid._pack_slack() == grid._PACK_SLACK
+        # A scrollbar wider than the constant: the slack covers it, so the
+        # widest row still fits the viewport once the scrollbar has appeared.
+        wide = 20
+        assert use_extent(wide) == tiles_as_before(vp_w, wide + 2)
+        assert grid._pack_slack() >= wide
+        cols = max(3, min(9, (vp_w - spacing) // (ideal + spacing)))
+        content = cols * grid.iconSize().width() + (cols + 1) * spacing
+        assert content <= vp_w - wide
+    finally:
+        grid.hide()
+
+
+def test_grid_packs_its_columns_under_any_scrollbar_width():
+    """Physical counterpart of the pack-slack formula test. With a stylesheet
+    scrollbar of 10 (the app's), 17, 20 or 30 px — visible, because the
+    section overflows — Qt must really pack the computed number of columns
+    and no tile may stick out of the viewport. The spare beyond the
+    scrollbar's extent is 2 px, exactly what the shipped app has always had
+    at 10 px."""
+    from PySide6.QtWidgets import QStyle
+    from gui.iptv_tab import ContentGrid
+    app = _qt_app()
+    packed_by_width = {}
+    try:
+        for width in (10, 17, 20, 30):
+            grid = ContentGrid(manager=mock.MagicMock())
+            grid.setStyleSheet(f"QScrollBar:vertical {{ width: {width}px; }}")
+            grid.resize(1300, 300)
+            grid.show()
+            app.processEvents()
+            vsb = grid.verticalScrollBar()
+            extent = grid.style().pixelMetric(QStyle.PM_ScrollBarExtent, None, vsb)
+            assert extent == width and grid._pack_slack() >= extent
+            grid.set_items([
+                Channel(id=f"c{i}", name=f"Chan {i}", url=f"http://x/{i}.ts",
+                        tvg_id=f"t{i}", group="G", section=SECTION_LIVE)
+                for i in range(200)])
+            _drain(grid)
+            for _ in range(30):
+                app.processEvents()
+            assert vsb.isVisible()  # the section overflows: the scrollbar is in
+            rects = [grid.visualItemRect(grid.item(i)) for i in range(grid.count())]
+            top = rects[0].top()
+            packed_by_width[width] = sum(1 for r in rects if r.top() == top)
+            assert packed_by_width[width] >= 4, (width, packed_by_width[width])
+            assert all(r.right() <= grid.viewport().rect().right() for r in rects), width
+            grid.hide()
+            grid.deleteLater()
+        # More than the minimum clamp, and the same for every scrollbar width.
+        assert len(set(packed_by_width.values())) == 1, packed_by_width
+    finally:
+        app.processEvents()
+
+
+def test_grid_resize_burst_triggers_one_artwork_scan():
+    """Every Resize event used to schedule its own visible-artwork pass; a
+    burst (a window drag, a viewport that changes with the scrollbar) now
+    gets one."""
+    app = _qt_app()
+    from gui.iptv_tab import ContentGrid
+    grid = ContentGrid(manager=mock.MagicMock())
+    grid.set_items([_movie_item(f"m{i}") for i in range(30)])
+    grid.resize(600, 800)
+    grid.show()
+    app.processEvents()
+    app.processEvents()
+    try:
+        with mock.patch.object(grid, "_visible_range", wraps=grid._visible_range) as spy:
+            for i in range(60):
+                grid.resize(600 + i, 800)
+            app.processEvents()
+            app.processEvents()
+            # One scan = two _visible_range calls (artwork window + EPG window);
+            # set_items' own one-off 80 ms scan may have fired too on a slow box.
+            assert spy.call_count <= 4, spy.call_count
+    finally:
+        grid.hide()
+
+
+def test_content_list_does_not_query_epg_per_row(tmp_path):
+    """"Now Playing" is filled for the VISIBLE rows only. It used to be looked
+    up for every row as it was built — two database reads per row on the GUI
+    thread (measured 2026-12-12: 2 min 15 s frozen for one 5,351-channel
+    source)."""
+    app = _qt_app()
+    from gui.iptv_tab import ContentList
+    mgr, _pl = _manager_with_playlist(tmp_path)
+    calls = []
+    lst = ContentList(mgr)
+    lst.resize(500, 300)
+    lst.show()
+    app.processEvents()
+    try:
+        with mock.patch.object(mgr, "epg_now_next_for", side_effect=lambda *a: (
+                calls.append(a) or {"now": "", "next": ""})):
+            lst.set_items([
+                Channel(id=f"c{i}", name=f"Chan {i}", url=f"http://x/{i}.ts",
+                        tvg_id=f"t{i}", group="G", section=SECTION_LIVE)
+                for i in range(2500)])
+            deadline = time.time() + 10
+            while lst._populate_timer.isActive() and time.time() < deadline:
+                app.processEvents()
+                time.sleep(0.002)
+            app.processEvents()
+        assert lst.rowCount() == 2500 and lst._populate_pos == 2500
+        # The ~15 visible rows plus the margin — never one lookup per row.
+        assert 0 < len(calls) < 120, len(calls)
+    finally:
+        lst.hide()
+        mgr.shutdown()
+
+
+def test_content_list_fills_epg_once_shown_after_a_hidden_build(tmp_path):
+    """Regression (independent review 2026-12-12): the view switch calls
+    set_items BEFORE the stack shows the list, and a one-batch section builds
+    synchronously — the end-of-build refresh then ran on an invisible widget
+    and bailed out, so "Now Playing" stayed blank until the 60 s tick. Showing
+    the list must fill its visible rows."""
+    app = _qt_app()
+    from gui.iptv_tab import ContentList
+    mgr, _pl = _manager_with_playlist(tmp_path)
+    lst = ContentList(mgr)
+    lst.resize(500, 300)
+    try:
+        with mock.patch.object(mgr, "epg_now_next_for",
+                               side_effect=lambda *a: {"now": "On Air", "next": "Later"}):
+            lst.set_items([
+                Channel(id=f"c{i}", name=f"Chan {i}", url=f"http://x/{i}.ts",
+                        tvg_id=f"t{i}", group="G", section=SECTION_LIVE)
+                for i in range(5)])
+            app.processEvents()
+            assert lst.rowCount() == 5 and not lst._populate_timer.isActive()
+            assert not lst.isVisible()  # built while hidden, as on a view switch
+            lst.show()
+            app.processEvents()
+            app.processEvents()  # the deferred showEvent pass
+            texts = [lst.item(r, 2).text() for r in range(5)]
+            assert all("On Air" in t for t in texts), texts
+    finally:
+        lst.hide()
+        mgr.shutdown()
+
+
+def test_content_list_fills_rows_exposed_by_a_resize(tmp_path):
+    """A taller viewport (maximize, splitter drag) exposes rows that were built
+    off-screen with an empty "Now Playing"; the scroll position did not
+    change, so only a resize-triggered refresh can fill them (review
+    2026-12-12)."""
+    app = _qt_app()
+    from gui.iptv_tab import ContentList
+    mgr, _pl = _manager_with_playlist(tmp_path)
+    lst = ContentList(mgr)
+    lst.resize(500, 150)  # a handful of rows visible
+    try:
+        with mock.patch.object(mgr, "epg_now_next_for",
+                               side_effect=lambda *a: {"now": "On Air", "next": ""}):
+            lst.set_items([
+                Channel(id=f"c{i}", name=f"Chan {i}", url=f"http://x/{i}.ts",
+                        tvg_id=f"t{i}", group="G", section=SECTION_LIVE)
+                for i in range(60)])
+            lst.show()
+            app.processEvents()
+            app.processEvents()
+            assert lst.item(0, 2).text() and "On Air" in lst.item(0, 2).text()
+            assert lst.item(59, 2).text() == ""  # built off-screen, not yet shown
+            lst.resize(500, 1400)  # every row exposed, no scrolling
+            deadline = time.time() + 5
+            while not lst.item(59, 2).text() and time.time() < deadline:
+                app.processEvents()
+                time.sleep(0.01)
+            assert "On Air" in lst.item(59, 2).text()
+    finally:
+        lst.hide()
+        mgr.shutdown()
+
+
+def test_content_list_fits_the_category_column_only_after_the_build():
+    """With the list visible, ResizeToContents recomputes the column from EVERY
+    row after EVERY cell written — quadratic: 4.6 s for one 1,000-row batch
+    near the end of a 5,351-row section (14 ms with the mode off). The final
+    look is unchanged: fitted once, when the last row has landed."""
+    from PySide6.QtWidgets import QHeaderView
+    app = _qt_app()
+    from gui.iptv_tab import ContentList
+    lst = ContentList(manager=mock.MagicMock())
+    lst.resize(500, 300)
+    lst.show()
+    app.processEvents()
+    header = lst.horizontalHeader()
+    assert header.sectionResizeMode(1) == QHeaderView.ResizeToContents  # idle default
+    try:
+        lst.set_items([_movie_item(f"m{i}") for i in range(2500)])
+        assert header.sectionResizeMode(1) == QHeaderView.Interactive
+        deadline = time.time() + 10
+        while lst._populate_timer.isActive() and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.002)
+        app.processEvents()
+        assert lst.rowCount() == 2500
+        assert header.sectionResizeMode(1) == QHeaderView.ResizeToContents
+    finally:
+        lst.hide()
+
+
+def test_sidebar_rebuild_replaces_only_the_published_source(tmp_path):
+    """A source publishing must not rebuild every OTHER source's subtree too:
+    the startup sweep publishes several small sources right after a big one,
+    and each full rebuild cost ~0.3 s on the GUI thread."""
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    app = _qt_app()
+
+    def tops():
+        return [tab._tree.topLevelItem(i) for i in range(tab._tree.topLevelItemCount())]
+
+    def labels():
+        return [t.text(0) for t in tops()]
+
+    try:
+        tab._rebuild_sidebar()
+        before = tops()
+        assert labels() == ["Provider A (1)", "Provider B (1)"]
+
+        pl = tab._manager._playlists["b"]
+        pl.channels.append(Channel(id=make_id("b", "2"), name="b chan 2",
+                                   url="http://b/2.ts", group="Sport",
+                                   section=SECTION_LIVE))
+        pl.categories[0].count = 2
+        tab._rebuild_sidebar(changed="b")
+        after = tops()
+        assert len(after) == 2
+        assert after[0] is before[0]            # A's subtree: the very same nodes
+        assert after[1] is not before[1]        # B's was replaced in place
+        assert after[1].text(0) == "Provider B (2)"
+        assert tuple(_node_key(after[1])) == ("b", "", "")
+        app.processEvents()
+        assert labels() == ["Provider A (1)", "Provider B (2)"]
+
+        # The sweep's real publish path takes the same in-place route.
+        tab._current_source_id = "a"
+        a_top = tops()[0]
+        tab._on_load_done(True, tab._manager._playlists["b"])
+        app.processEvents()
+        assert tops()[0] is a_top
+        assert labels() == ["Provider A (1)", "Provider B (2)"]
+
+        # An unknown id, or a source list that no longer matches the tree,
+        # falls back to the full rebuild.
+        del tab._manager.sources[1]
+        tab._rebuild_sidebar(changed="a")
+        assert labels() == ["Provider A (1)"]
+    finally:
+        tab.hide()
+        _close_tab(tab)
 
 
 def test_grid_set_tile_title2():
@@ -6717,3 +7668,714 @@ def test_detail_panel_translate_needs_key_and_applies():
     payload = panel._manager.set_entry_override.call_args.args[1]
     assert payload == {"display_title": translated}
     assert panel.subtitle.text() == translated
+
+
+# -- info view: takes over the player's picture area --------------------------
+# Owner design 2026-12-12. Select shows the info view in the WHOLE picture
+# area of the player — it used to be a 360-560 px strip on the left. Starting
+# playback hands the area back; Select during playback covers the picture
+# until the user closes the view. (Covering the NATIVE mpv window itself is a
+# window-system fact: verified with a real window, not testable offscreen.)
+
+def _settle(rounds: int = 12) -> None:
+    """Let queued resizes, the action row's re-flow and the poster's deferred
+    fit run."""
+    app = _qt_app()
+    for _ in range(rounds):
+        app.processEvents()
+        time.sleep(0.005)
+    app.processEvents()
+
+
+def _close_panel(panel) -> None:
+    panel.hide()
+    panel.deleteLater()
+
+
+def _stack_rect(tab):
+    """The player's video stack, in the coordinates of the info view."""
+    from PySide6.QtCore import QPoint, QRect
+    vs = tab._player.video_stack
+    return QRect(vs.mapTo(tab._player, QPoint(0, 0)), vs.size())
+
+
+def test_info_view_takes_the_whole_picture_area(tmp_path):
+    """Not the old left strip: the view covers the player's video stack
+    exactly, and stops above the transport bar."""
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        tab._on_item_selected(_movie_item())
+        _settle()
+        rect = _stack_rect(tab)
+        assert tab._detail.isVisibleTo(tab)
+        assert tab._detail.geometry() == rect
+        assert tab._detail.width() == rect.width() > 560  # the strip was capped at 560
+        assert tab._detail.geometry().bottom() < tab._player.controls.geometry().top()
+    finally:
+        _close_tab(tab)
+
+
+def test_info_view_is_poster_and_text_when_wide_and_one_column_when_narrow():
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QPixmap
+    from gui.iptv_tab import _DETAIL_TEXT_MIN
+    panel = _detail_panel()
+    inner = panel.widget()
+
+    def x_in_inner(widget):
+        return widget.mapTo(inner, QPoint(0, 0)).x()
+
+    try:
+        panel.show_item(_movie_item())
+        panel._artwork_pm = QPixmap(500, 750)
+        panel.show()
+        panel.resize(1000, 650)
+        _settle()
+        assert panel._two_col is True
+        assert panel._poster_col.indexOf(panel.backdrop) == 0
+        assert panel._layout.indexOf(panel.backdrop) == -1
+        # poster LEFT of the text, both under the title and action rows
+        assert x_in_inner(panel.backdrop) + panel.backdrop.width() < x_in_inner(panel.synopsis)
+        assert panel.backdrop.y() + panel._poster_w.y() >= panel.actions.geometry().bottom()
+        # the text column keeps its room: the picture never squeezes it
+        assert panel.synopsis.width() >= _DETAIL_TEXT_MIN - 4
+
+        panel.resize(520, 650)
+        _settle()
+        assert panel._two_col is False
+        assert panel._poster_w.isHidden()
+        # back where the single column always had it: between facts and synopsis
+        assert panel._layout.indexOf(panel.backdrop) == panel._layout.indexOf(panel.synopsis) - 1
+        assert x_in_inner(panel.backdrop) == x_in_inner(panel.synopsis)
+        # and sized by the single-column rule again: scaled to the width,
+        # capped at 60% of the viewport height (a portrait poster ends there)
+        assert panel.backdrop.pixmap().height() == int(panel.viewport().height() * 0.6)
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_poster_fills_the_room_without_scrolling():
+    """A portrait poster takes all the height left under the title and action
+    rows — and not a pixel more (2 px over used to start a scrollbar)."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QPixmap
+    panel = _detail_panel()
+    try:
+        movie = _movie_item()
+        movie.synopsis = "A short synopsis."
+        panel.show_item(movie)
+        panel._artwork_pm = QPixmap(500, 750)
+        panel.show()
+        panel.resize(1000, 650)
+        _settle()
+        pm = panel.backdrop.pixmap()
+        assert abs(pm.width() / pm.height() - 500 / 750) < 0.02  # aspect kept
+        assert panel.backdrop.height() >= 0.6 * panel.height()    # LARGE
+        bottom = panel.backdrop.mapTo(panel.widget(), QPoint(0, 0)).y() + panel.backdrop.height()
+        assert bottom + 12 <= panel.viewport().height()
+        assert not panel.verticalScrollBar().isVisible()
+        assert not panel.horizontalScrollBar().isVisible()
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_landscape_logo_and_channel_placeholder():
+    from PySide6.QtGui import QPixmap
+    from gui.iptv_tab import _TILE_SIZE
+    panel = _detail_panel()
+    ch = Channel(id="c1", name="CNN HD", url="http://x/c.ts", section=SECTION_LIVE)
+    try:
+        panel.show_item(ch)  # no logo: the channel's initials tile
+        panel.show()
+        panel.resize(1000, 650)
+        _settle()
+        pm = panel.backdrop.pixmap()
+        # the placeholder keeps its OWN size in the wide layout too
+        assert (pm.width(), pm.height()) == (_TILE_SIZE.width(), _TILE_SIZE.height())
+
+        # a landscape logo is width-driven in a wider column
+        panel._artwork_pm = QPixmap(640, 360)
+        panel._placeholder_pm = None
+        panel._scale_backdrop()
+        _settle()
+        pm = panel.backdrop.pixmap()
+        assert abs(pm.width() / pm.height() - 640 / 360) < 0.02
+        assert pm.width() > pm.height()
+        assert pm.width() >= 500  # a wide logo gets a wider column than a poster
+        assert pm.height() < 0.6 * panel.height()  # no empty box under a wide logo
+        assert abs(panel.backdrop.height() - pm.height()) <= 4
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_play_button_only_when_there_is_something_to_play():
+    from iptv.models import Episode
+    panel = _detail_panel()
+    played = []
+    panel.play_requested.connect(played.append)
+    movie = _movie_item()
+    panel.show_item(movie)
+    assert panel.play_btn.isVisibleTo(panel)
+    panel.play_btn.click()
+    assert played == [movie]
+
+    # A series has no url until an episode is picked from the list.
+    series = Series(id="s1::s", name="Some Series",
+                    episodes=[Episode(season=1, episode=1, url="http://x/1.mkv")])
+    panel.show_item(series)
+    assert not series.url
+    assert not panel.play_btn.isVisibleTo(panel)
+    assert panel.episodes.isVisibleTo(panel)
+    _close_panel(panel)
+
+
+def test_info_view_action_buttons_wrap_and_keep_their_width():
+    from PySide6.QtCore import QPoint
+    panel = _detail_panel()
+    movie = _movie_item()
+
+    def x_in_row(button):
+        return button.mapTo(panel.actions, QPoint(0, 0)).x()
+
+    try:
+        panel.show_item(movie)
+        panel.show()
+        panel.resize(1000, 650)
+        _settle()
+        visible = [b for b in (panel.play_btn, panel.download_btn,
+                               panel.identify_btn, panel.translate_btn)
+                   if not b.isHidden()]
+        assert panel.actions.line_count() == 1
+        xs = [x_in_row(b) for b in visible]
+        assert xs[0] == 0 and xs == sorted(xs)           # one line, left to right
+        # Natural widths: a button alone must not be stretched across the row.
+        assert panel.play_btn.width() == panel.play_btn.sizeHint().width()
+
+        panel.resize(200, 650)
+        _settle()
+        assert panel.actions.line_count() >= 2           # they continue below
+
+        # A hidden button leaves no gap (a live channel has nothing to
+        # download): Play is still the first thing on the left.
+        ch = Channel(id="c1", name="CNN HD", url="http://x/c.ts", section=SECTION_LIVE)
+        panel.show_item(ch)
+        panel.resize(1000, 650)
+        _settle()
+        assert panel.download_btn.isHidden()
+        # a hidden button is not laid out at all — no gap where it would be
+        assert panel.actions._grid.indexOf(panel.download_btn) == -1
+        assert panel.actions._grid.indexOf(panel.play_btn) == 0
+        assert x_in_row(panel.play_btn) == 0
+        assert panel.play_btn.width() == panel.play_btn.sizeHint().width()
+        assert panel.actions.line_count() == 1
+    finally:
+        _close_panel(panel)
+
+
+def test_select_covers_the_picture_and_play_hands_the_area_back(tmp_path):
+    """The owner's contract: Select shows the info view over the picture,
+    Play gives the player its area back, Select again covers it once more
+    until the view is closed."""
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        movie = _movie_item()
+        tab._on_item_selected(movie)
+        _settle()
+        rect = _stack_rect(tab)
+        assert tab._detail.geometry() == rect
+        with mock.patch.object(tab._player, "play") as play:
+            tab._detail.play_btn.click()  # Play INSIDE the view
+            assert play.call_args.args[0] is movie
+            assert not tab._detail.isVisible()  # player has the area again
+
+        tab._on_item_selected(movie)  # Select again while that is playing
+        _settle()
+        assert tab._detail.isVisibleTo(tab)
+        # (Play put a long "Loading …" in the status line, which wraps and
+        # makes the picture area shorter — the view follows it exactly.)
+        assert tab._detail.geometry() == _stack_rect(tab)  # the whole picture area
+
+        tab._detail.close_btn.click()
+        assert not tab._detail.isVisible()
+    finally:
+        _close_tab(tab)
+
+
+def test_info_view_text_state_does_not_bring_the_old_cover_back():
+    """After "No artwork" (or a new Loading state) a resize used to re-apply
+    the picture stored for the previous match."""
+    from PySide6.QtGui import QPixmap
+    panel = _detail_panel()
+    try:
+        panel.show_item(_movie_item())
+        panel._artwork_pm = QPixmap(500, 750)
+        panel._scale_backdrop()
+        assert not panel.backdrop.pixmap().isNull()
+
+        panel._on_clear_match()
+        assert panel.backdrop.pixmap().isNull()
+        assert "No artwork" in panel.backdrop.text()
+        panel.resize(321, 654)
+        _settle()
+        assert panel.backdrop.pixmap().isNull()
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_follows_the_picture_area_when_it_changes_size(tmp_path):
+    """The picture area changes size on its own — the now-playing strip
+    coming up under the video, a status line that wraps. The view used to
+    follow the PLAYER's resize event, which arrives before the layout has
+    given the picture area its new size (and never fires when only the
+    control bar changes)."""
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        tab.resize(1500, 850)
+        tab.show()
+        _settle()
+        tab._on_item_selected(_movie_item())
+        _settle()
+        before = _stack_rect(tab)
+        assert tab._detail.geometry() == before
+
+        # The control bar grows (its now-playing strip comes up).
+        tab._player.np_title_lbl.show()
+        tab._player.np_sub_lbl.show()
+        _settle()
+        during = _stack_rect(tab)
+        assert during.height() < before.height()  # the strip really took room
+        assert tab._detail.geometry() == during
+
+        # ...and shrinks again.
+        tab._player.np_title_lbl.hide()
+        tab._player.np_sub_lbl.hide()
+        _settle()
+        assert _stack_rect(tab) == before
+        assert tab._detail.geometry() == before
+
+        # A wrapped status line under the player resizes the player itself.
+        tab._set_status("Loading " + "a very long title " * 40)
+        _settle()
+        assert tab._detail.geometry() == _stack_rect(tab)
+    finally:
+        _close_tab(tab)
+
+
+def test_info_view_text_column_keeps_its_room_just_above_the_split_width():
+    """Just above the two-column width the picture gets only what the text
+    column (360 px) leaves it — never the other way round."""
+    from PySide6.QtGui import QPixmap
+    from gui.iptv_tab import _DETAIL_TEXT_MIN
+    panel = _detail_panel()
+    try:
+        panel.show_item(_movie_item())
+        panel._artwork_pm = QPixmap(500, 750)
+        panel.show()
+        panel.resize(640, 650)
+        _settle()
+        assert panel._two_col is True
+        assert panel.synopsis.width() >= _DETAIL_TEXT_MIN - 4
+        assert panel.backdrop.width() < 260
+    finally:
+        _close_panel(panel)
+
+
+# -- info view: the POSTER is the picture -------------------------------------
+# Owner report 2026-12-12: "sometimes the movie poster opens and after it shows
+# another image from the movie". The view asked for `backdrop or poster` — on
+# open, when metadata arrived, and on every later open — so which image it
+# showed depended on timing and on history. Now the poster is always the
+# picture (the same choice the grid tile makes) and a still is secondary.
+
+def test_info_view_shows_the_poster_even_when_the_item_has_a_backdrop():
+    """An item that carries both — every movie that was opened once before —
+    showed the still instead of its poster."""
+    panel = _detail_panel()
+    movie = _movie_item()
+    movie.poster = "http://img/poster.jpg"
+    movie.backdrop = "http://img/still.jpg"
+    try:
+        panel.show_item(movie)
+        fetched = [c.args[0] for c in panel._manager.fetch_artwork.call_args_list]
+        assert fetched == ["http://img/poster.jpg", "http://img/still.jpg"]
+        assert panel._expected_artwork_url == "http://img/poster.jpg"
+        assert panel._expected_still_url == "http://img/still.jpg"  # the secondary slot
+        assert not panel.still.isHidden()
+
+        # The same movie again (metadata long since merged into the item).
+        panel._manager.fetch_artwork.reset_mock()
+        panel.show_item(movie)
+        assert [c.args[0] for c in panel._manager.fetch_artwork.call_args_list] == [
+            "http://img/poster.jpg", "http://img/still.jpg"]
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_metadata_never_swaps_a_loading_poster_for_the_still():
+    """The race behind the report: metadata (cached, so instant) arrives while
+    the playlist poster is still downloading. The view then asked for the
+    still and dropped the poster's answer."""
+    from iptv.metadata import metadata_key
+    panel = _detail_panel()
+    movie = _movie_item()
+    movie.poster = "http://img/poster.jpg"
+    try:
+        panel.show_item(movie)
+        panel._manager.fetch_artwork.reset_mock()
+        key = metadata_key(movie.section, movie.name, "")
+        cb = panel._manager.resolve_metadata.call_args.args[3]
+        cb(key, {"synopsis": "x", "backdrop": "http://img/still.jpg"})
+        assert panel._expected_artwork_url == "http://img/poster.jpg"  # still THE picture
+        assert [c.args[0] for c in panel._manager.fetch_artwork.call_args_list] == [
+            "http://img/still.jpg"]  # only the still is new
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_metadata_bringing_a_poster_shows_the_poster_not_the_still():
+    from iptv.metadata import metadata_key
+    panel = _detail_panel()
+    movie = _movie_item()
+    try:
+        panel.show_item(movie)
+        panel._manager.fetch_artwork.reset_mock()
+        key = metadata_key(movie.section, movie.name, "")
+        cb = panel._manager.resolve_metadata.call_args.args[3]
+        cb(key, {"synopsis": "x", "poster": "http://img/p.jpg", "backdrop": "http://img/b.jpg"})
+        assert [c.args[0] for c in panel._manager.fetch_artwork.call_args_list] == [
+            "http://img/p.jpg", "http://img/b.jpg"]
+        assert panel._expected_artwork_url == "http://img/p.jpg"
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_picture_choice_rules():
+    from gui.iptv_tab import _picture_urls
+    item = _movie_item()
+    item.poster = item.backdrop = item.logo = ""
+    assert _picture_urls(item) == ("", "")
+    item.logo = "http://img/logo.png"
+    assert _picture_urls(item) == ("http://img/logo.png", "")
+    item.backdrop = "http://img/still.jpg"
+    # no poster at all: the still is the picture, not a second image
+    assert _picture_urls(item) == ("http://img/still.jpg", "")
+    item.poster = "http://img/poster.jpg"
+    assert _picture_urls(item) == ("http://img/poster.jpg", "http://img/still.jpg")
+    item.backdrop = item.poster  # providers that hand the same image twice
+    assert _picture_urls(item) == ("http://img/poster.jpg", "")
+
+
+def _still_file(tmp_path):
+    _qt_app()  # alone in a process, a QPixmap before a QApplication is fatal
+    from PySide6.QtGui import QColor, QPixmap
+    pm = QPixmap(640, 360)
+    pm.fill(QColor(200, 60, 60))
+    path = tmp_path / "still.png"
+    assert pm.save(str(path))
+    return str(path)
+
+
+def test_info_view_still_is_drawn_in_the_room_to_spare_and_never_scrolls(tmp_path):
+    """The still sits under the text in the room the text leaves free. It
+    reports no size of its own, so it can never make the page scroll; when
+    the text leaves no room, nothing is drawn."""
+    from PySide6.QtGui import QPixmap
+    still = _still_file(tmp_path)
+    panel = _detail_panel()
+    movie = _movie_item()
+    movie.poster = "http://img/poster.jpg"
+    movie.backdrop = "http://img/still.jpg"
+    movie.synopsis = "Short."
+    try:
+        panel.show_item(movie)
+        panel._artwork_pm = QPixmap(500, 750)
+        panel._scale_backdrop()
+        panel._on_still_artwork("http://img/still.jpg", still)  # worker -> GUI signal
+        panel.show()
+        panel.resize(1000, 650)
+        _settle()
+        assert panel.still.isVisibleTo(panel)
+        pm = panel.still.pixmap()
+        assert not pm.isNull()
+        assert pm.width() >= 300
+        assert abs(pm.width() / pm.height() - 16 / 9) < 0.03  # aspect kept
+        # under the text, right of the poster, and the page still fits
+        from PySide6.QtCore import QPoint
+        inner = panel.widget()
+        poster_right = (panel.backdrop.mapTo(inner, QPoint(0, 0)).x()
+                        + panel.backdrop.width())
+        assert panel.still.y() >= panel.synopsis.geometry().bottom()
+        assert panel.still.x() >= poster_right
+        assert not panel.verticalScrollBar().isVisible()
+
+        # A synopsis that leaves only a strip: the slot keeps a little room
+        # (the page does not scroll), but a picture that thin is a thumbnail
+        # — nothing is drawn. The length is searched for, because fonts differ
+        # per platform.
+        from gui.iptv_tab import _SparePicture
+        strip = None
+        for words in range(20, 400, 10):
+            panel.synopsis.setText("word " * words)
+            _settle()
+            if 2 <= panel.still.height() < _SparePicture.TOO_SMALL[1]:
+                strip = words
+                break
+            if panel.verticalScrollBar().isVisible():
+                break
+        assert strip is not None, "no synopsis length leaves a thin strip of room"
+        assert not panel.verticalScrollBar().isVisible()
+        assert panel.still.pixmap().isNull()
+
+        # A synopsis longer than the page: the text itself scrolls; the
+        # still still claims nothing.
+        panel.synopsis.setText("word " * 400)
+        _settle()
+        assert panel.still.pixmap().isNull()
+        assert panel.still.height() <= 2
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_still_is_a_wide_block_in_the_single_column(tmp_path):
+    from PySide6.QtGui import QPixmap
+    still = _still_file(tmp_path)
+    panel = _detail_panel()
+    movie = _movie_item()
+    movie.poster = "http://img/poster.jpg"
+    movie.backdrop = "http://img/still.jpg"
+    movie.synopsis = "Short."
+    try:
+        panel.show_item(movie)
+        panel._artwork_pm = QPixmap(500, 750)
+        panel._scale_backdrop()
+        panel._on_still_artwork("http://img/still.jpg", still)
+        panel.show()
+        panel.resize(520, 650)
+        _settle()
+        assert panel._two_col is False
+        assert panel.still.isVisibleTo(panel)
+        assert abs(panel.still.height() - panel.still.width() * 9 / 16) <= 1
+        assert panel.still.y() >= panel.synopsis.geometry().bottom()
+        assert not panel.still.pixmap().isNull()
+
+        panel.resize(400, 650)
+        _settle()
+        assert abs(panel.still.height() - panel.still.width() * 9 / 16) <= 1  # follows its width
+
+        # Back in the wide layout the fixed block is undone: the picture
+        # takes the spare room again and has no height of its own.
+        panel.resize(1000, 650)
+        _settle()
+        assert panel._two_col is True
+        assert panel.still.maximumHeight() > 1000
+        assert not panel.still.pixmap().isNull()
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_series_keeps_that_room_for_its_episodes(tmp_path):
+    from iptv.models import Episode
+    still = _still_file(tmp_path)
+    panel = _detail_panel()
+    series = Series(id="s1::s", name="Some Series", poster="http://img/p.jpg",
+                    backdrop="http://img/still.jpg",
+                    episodes=[Episode(season=1, episode=1, url="http://x/1.mkv")])
+    try:
+        panel.show_item(series)
+        assert panel._expected_artwork_url == "http://img/p.jpg"
+        assert panel._expected_still_url == ""
+        assert panel.still.isHidden()
+        assert [c.args[0] for c in panel._manager.fetch_artwork.call_args_list] == ["http://img/p.jpg"]
+
+        # ...and when its metadata arrives later, a backdrop is still no
+        # reason to take that room.
+        panel._manager.resolve_metadata.call_args.args[3](
+            metadata_key(series.section, series.name, ""),
+            {"synopsis": "x", "backdrop": "http://img/b2.jpg"})
+        assert panel._expected_still_url == ""
+        assert panel.still.isHidden()
+        assert [c.args[0] for c in panel._manager.fetch_artwork.call_args_list] == ["http://img/p.jpg"]
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_still_answer_for_the_previous_item_is_dropped(tmp_path):
+    still = _still_file(tmp_path)
+    panel = _detail_panel()
+    movie = _movie_item()
+    movie.poster = "http://img/poster.jpg"
+    movie.backdrop = "http://img/still.jpg"
+    try:
+        panel.show_item(movie)
+        panel.show()
+        panel.resize(1000, 650)
+        _settle()
+        panel._on_still_artwork("http://img/still.jpg", still)
+        assert not panel.still.pixmap().isNull()  # it was on show…
+        panel.show_item(_movie_item(item_id="s1::m2"))  # moved on: no still for this one
+        assert panel.still.isHidden()
+        assert panel.still.pixmap().isNull()  # …and the old picture left the slot with it
+        panel._on_still_artwork("http://img/still.jpg", still)  # an old answer arrives late
+        assert panel.still.isHidden()
+        assert panel.still.pixmap().isNull()
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_no_artwork_message_when_every_provider_misses():
+    """An item with no picture at all used to sit on an invisible 'Loading…'
+    forever when no provider knew it."""
+    from iptv.metadata import metadata_key
+    panel = _detail_panel()
+    movie = _movie_item()
+    try:
+        panel.show_item(movie)
+        assert not panel._expected_artwork_url
+        cb = panel._manager.resolve_metadata.call_args.args[3]
+        cb(metadata_key(movie.section, movie.name, ""), {})
+        assert "No artwork" in panel.backdrop.text()
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_a_new_match_or_a_cleared_match_drops_the_old_still():
+    """Identify replaces the picture with the matched cover, and Clear match
+    drops it again: the still that belonged to the old match must not stay."""
+    panel = _detail_panel()
+    movie = _movie_item()
+    movie.poster = "http://img/poster.jpg"
+    movie.backdrop = "http://img/still.jpg"
+    try:
+        panel.show_item(movie)
+        assert not panel.still.isHidden()
+        panel._on_identify_clicked()
+        cb = panel._manager.missav_search_async.call_args.args[1]
+        cb([{"code": "x-1", "title_cn": "t", "title": "X-1", "duration": 0,
+             "poster": "https://fourhoi.com/x-1/cover.jpg"}])
+        panel._on_pick_candidate(panel._identify_results.item(0))
+        assert panel._expected_artwork_url == "https://fourhoi.com/x-1/cover.jpg"
+        assert panel.still.isHidden()
+
+        other = _movie_item(item_id="s1::m9")
+        other.poster = "http://img/poster.jpg"
+        other.backdrop = "http://img/still.jpg"
+        panel.show_item(other)
+        assert not panel.still.isHidden()
+        panel._on_clear_match()
+        assert panel.still.isHidden()
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_still_is_never_blown_up(tmp_path):
+    """A tiny still stays small (at most twice its native size) instead of
+    becoming a blur across the column. The answer arrives AFTER the view is
+    laid out, as it does in the app."""
+    _qt_app()  # alone in a process, a QPixmap before a QApplication is fatal
+    from PySide6.QtGui import QColor, QPixmap
+    small = QPixmap(80, 45)
+    small.fill(QColor(10, 200, 10))
+    path = tmp_path / "small.png"
+    assert small.save(str(path))
+    panel = _detail_panel()
+    movie = _movie_item()
+    movie.poster = "http://img/p.jpg"
+    movie.backdrop = "http://img/s.jpg"
+    movie.synopsis = "Short."
+    try:
+        panel.show_item(movie)
+        panel.show()
+        panel.resize(1000, 650)
+        _settle()
+        panel._on_still_artwork("http://img/s.jpg", str(path))
+        pm = panel.still.pixmap()
+        assert not pm.isNull()
+        assert pm.width() <= 2 * 80
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_a_still_that_fails_to_load_stays_hidden(tmp_path):
+    from PySide6.QtGui import QPixmap
+    not_a_picture = tmp_path / "broken.png"
+    not_a_picture.write_text("this is not an image", encoding="utf-8")
+    panel = _detail_panel()
+    movie = _movie_item()
+    movie.poster = "http://img/p.jpg"
+    movie.backdrop = "http://img/s.jpg"
+    try:
+        panel.show_item(movie)
+        assert not panel.still.isHidden()  # its slot is reserved while it loads
+        panel._on_still_artwork("http://img/s.jpg", "")  # download failed
+        assert panel.still.isHidden()
+        panel._show_still("http://img/s.jpg")
+        panel._on_still_artwork("http://img/s.jpg", str(not_a_picture))  # undecodable
+        assert panel.still.isHidden()
+        assert panel._artwork_pm is None  # the poster slot is untouched by all this
+        assert isinstance(panel.still.pixmap(), QPixmap) and panel.still.pixmap().isNull()
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_channel_view_has_no_still():
+    """A channel has a logo, never a still — also right after a movie whose
+    still was on show."""
+    panel = _detail_panel()
+    movie = _movie_item()
+    movie.poster = "http://img/poster.jpg"
+    movie.backdrop = "http://img/still.jpg"
+    ch = Channel(id="c1", name="CNN HD", url="http://x/c.ts", section=SECTION_LIVE)
+    try:
+        panel.show_item(movie)
+        assert not panel.still.isHidden()
+        panel.show_item(ch)
+        assert panel.still.isHidden()
+        assert panel._expected_still_url == ""
+    finally:
+        _close_panel(panel)
+
+
+def test_info_view_poster_and_still_land_in_their_own_slots(tmp_path):
+    """End to end, in both arrival orders: the portrait poster is the big
+    picture on the left, the landscape still sits under the text."""
+    _qt_app()  # alone in a process, a QPixmap before a QApplication is fatal
+    from PySide6.QtGui import QColor, QPixmap
+    poster_pm = QPixmap(500, 750)
+    poster_pm.fill(QColor(20, 60, 200))
+    poster = tmp_path / "poster.png"
+    assert poster_pm.save(str(poster))
+    still = _still_file(tmp_path)
+    panel = _detail_panel()
+    movie = _movie_item()
+    movie.poster = "http://img/poster.jpg"
+    movie.backdrop = "http://img/still.jpg"
+    movie.synopsis = "Short."
+    try:
+        panel.show()
+        panel.resize(1000, 650)
+        for order in ("still first, poster later", "poster first, still later"):
+            panel._manager.fetch_artwork.reset_mock()
+            panel.show_item(movie)
+            assert [c.args[1] for c in panel._manager.fetch_artwork.call_args_list] == [
+                panel._on_artwork, panel._on_still_artwork]
+            answers = [("http://img/still.jpg", still, panel._on_still_artwork),
+                       ("http://img/poster.jpg", str(poster), panel._on_artwork)]
+            for url, path, answer in (answers if order.startswith("still") else answers[::-1]):
+                answer(url, path)
+                _settle()
+            pic = panel.backdrop.pixmap()
+            assert not pic.isNull(), order
+            assert pic.height() > pic.width(), order                 # the portrait poster
+            assert abs(pic.width() / pic.height() - 500 / 750) < 0.03, order
+            shown = panel.still.pixmap()
+            assert not shown.isNull() and shown.width() > shown.height(), order  # the still
+            assert panel.still.y() >= panel.synopsis.geometry().bottom(), order
+            assert not panel.verticalScrollBar().isVisible(), order
+    finally:
+        _close_panel(panel)

@@ -70,6 +70,10 @@ def main() -> int:
         cfg = DeeptorrentConfig()
         cfg.stats.ping_enabled = False
         cfg.to_file(cfg_path)
+        # Same throwaway rule for the IPTV cache database (its default home
+        # is ~/.deeptorrent/iptv): a LOCAL run of this smoke must not open
+        # the real one (DF_IPTV_DATA_DIR, iptv/cache.default_data_dir).
+        os.environ.setdefault("DF_IPTV_DATA_DIR", str(Path(td) / "iptv"))
 
         app = QApplication([])
         window = MainWindow(cfg_path)

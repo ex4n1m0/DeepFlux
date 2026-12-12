@@ -10,6 +10,8 @@ so the rest of the subsystem stays Qt-free and unit-testable.
 """
 from __future__ import annotations
 
+import contextlib
+import gc
 import hashlib
 import logging
 import os
@@ -117,6 +119,95 @@ class _LoadPriorityGuard:
         if last:
             _win_set_priority_below_normal(False)
         return False
+
+
+# --- cyclic-GC deferral during bulk loads ------------------------------------
+# Building a 78k-entry playlist allocates ~230k GC-tracked objects on a worker
+# thread. CPython's cyclic collector reads that as a trigger: a FULL collection
+# fires roughly every 70k net allocations, and each one walks the entire heap
+# — every already-loaded playlist included — while holding the GIL. Measured
+# 2026-12-12: seven 70-100 ms stop-the-world pauses during one 5 s rebuild,
+# which was most of what the GUI thread still felt from that work after the
+# lock-switch fix. Automatic collection is suspended for the duration of a
+# bulk load; reference counting still frees everything acyclic immediately,
+# and the few cycles made meanwhile simply wait for the next regular
+# collection. Nestable across threads: overlapping loads keep it suspended
+# until the last one ends — and never for more than GC_DEFER_MAX_S at a
+# stretch: the playlist paths defer around a WHOLE load, network included,
+# and a half-dead Xtream server (thousands of series x a 30 s timeout) or a
+# trickling M3U server can keep one running for hours. Past the budget the
+# collector simply runs again for the rest of that load (the behaviour every
+# build had before 2026-12-12); realistic loads finish far earlier.
+_gc_defer_lock = threading.Lock()
+_gc_defer_depth = 0
+_gc_defer_resume = False  # was GC on before the OUTERMOST deferral started?
+_gc_defer_expired = False  # did the current suspension outlive its budget?
+_gc_defer_generation = 0   # identifies one suspension (outermost entry -> exit)
+_gc_defer_timer = None
+GC_DEFER_MAX_S = 600.0
+
+
+@contextlib.contextmanager
+def cyclic_gc_deferred():
+    """Suspend automatic cyclic GC around a bulk load (see above)."""
+    global _gc_defer_depth, _gc_defer_resume, _gc_defer_expired
+    global _gc_defer_generation, _gc_defer_timer
+    with _gc_defer_lock:
+        if _gc_defer_depth == 0:
+            _gc_defer_resume = gc.isenabled()
+            _gc_defer_expired = False
+            _gc_defer_generation += 1
+            _gc_defer_timer = None
+            try:  # best-effort: "can't start new thread" must not fail a load
+                timer = threading.Timer(
+                    GC_DEFER_MAX_S, _gc_defer_budget_spent, args=(_gc_defer_generation,))
+                timer.daemon = True
+                timer.start()
+                _gc_defer_timer = timer
+            except RuntimeError:
+                pass  # no budget for this load: suspended until it ends
+        _gc_defer_depth += 1
+        _gc_apply_locked()
+    try:
+        yield
+    finally:
+        with _gc_defer_lock:
+            _gc_defer_depth -= 1
+            _gc_apply_locked()
+            if _gc_defer_depth == 0:
+                _gc_defer_expired = False  # nothing lingers between loads
+                if _gc_defer_timer is not None:
+                    _gc_defer_timer.cancel()
+                _gc_defer_timer = None
+
+
+def _gc_apply_locked() -> None:
+    """Make the collector match the bookkeeping. The caller holds the lock."""
+    if _gc_defer_depth == 0:
+        want = _gc_defer_resume                 # outermost exit: caller's state
+    else:
+        want = _gc_defer_resume and _gc_defer_expired
+    if want:
+        gc.enable()
+    else:
+        gc.disable()
+
+
+def _gc_defer_budget_spent(generation: int) -> None:
+    """Timer body: a suspension that outlives GC_DEFER_MAX_S releases the
+    collector until the load ends. A no-op for a stale timer (its suspension
+    ended, or a newer one has begun)."""
+    global _gc_defer_expired
+    spent = False
+    with _gc_defer_lock:
+        if generation == _gc_defer_generation and _gc_defer_depth > 0:
+            _gc_defer_expired = True
+            _gc_apply_locked()
+            spent = True
+    if spent:
+        logger.info(
+            "A bulk load has kept cyclic GC suspended for over %.0f s — "
+            "collection resumes for the rest of it", GC_DEFER_MAX_S)
 
 
 class IPTVManager:
@@ -269,36 +360,38 @@ class IPTVManager:
             ok = False
             playlist = Playlist(source_id=source.id)
             try:
-                # Try cached playlist first for instant startup.
-                if use_cache:
-                    cached = self.cache.load_playlist(source.id)
-                    if cached:
-                        playlist = _playlist_from_cache(source.id, cached)
-                        with self._lock:
-                            self._playlists[source.id] = playlist
-                            # Only claim "active" if nothing else has: with
-                            # every source loading at once, the last one to
-                            # finish must not yank the user's selection.
-                            self._active_source_id = self._active_source_id or source.id
-                        if on_done:
-                            on_done(True, playlist)
-                        # Then refresh in the background, and notify on_done
-                        # again when the fresh data is in so the GUI can
-                        # rebuild — otherwise the UI shows the stale cache
-                        # until the next manual reload.
-                        def _bg_refresh() -> None:
-                            try:
-                                pl = self._refresh_source(source, on_progress, on_done, True)
-                                if on_done:
-                                    on_done(pl.total > 0, pl)
-                            except Exception:
-                                logger.exception("background refresh failed for %s", source.name)
+                with cyclic_gc_deferred():
+                    # Try cached playlist first for instant startup.
+                    if use_cache:
+                        cached = self.cache.load_playlist(source.id)
+                        if cached:
+                            playlist = _playlist_from_cache(source.id, cached)
+                            with self._lock:
+                                self._playlists[source.id] = playlist
+                                # Only claim "active" if nothing else has: with
+                                # every source loading at once, the last one to
+                                # finish must not yank the user's selection.
+                                self._active_source_id = self._active_source_id or source.id
+                            if on_done:
+                                on_done(True, playlist)
+                            # Then refresh in the background, and notify on_done
+                            # again when the fresh data is in so the GUI can
+                            # rebuild — otherwise the UI shows the stale cache
+                            # until the next manual reload.
+                            def _bg_refresh() -> None:
+                                try:
+                                    with cyclic_gc_deferred():
+                                        pl = self._refresh_source(source, on_progress, on_done, True)
+                                    if on_done:
+                                        on_done(pl.total > 0, pl)
+                                except Exception:
+                                    logger.exception("background refresh failed for %s", source.name)
 
-                        threading.Thread(target=_bg_refresh, daemon=True).start()
-                        return
+                            threading.Thread(target=_bg_refresh, daemon=True).start()
+                            return
 
-                playlist = self._refresh_source(source, on_progress, on_done, False)
-                ok = playlist.total > 0
+                    playlist = self._refresh_source(source, on_progress, on_done, False)
+                    ok = playlist.total > 0
             except Exception:
                 logger.exception("load_source_async failed for %s", source.name)
             finally:
@@ -594,7 +687,8 @@ class IPTVManager:
                         self._reload_requested = False
                     for src in sources:
                         try:
-                            self._load_one(src, on_progress, on_done, use_cache)
+                            with cyclic_gc_deferred():
+                                self._load_one(src, on_progress, on_done, use_cache)
                         except Exception:
                             logger.exception("load failed for source %s", src.name)
                             if on_done:
@@ -1190,6 +1284,8 @@ class IPTVManager:
         self.artwork.submit_task(_work)
 
     def epg_now_next(self, tvg_id: str) -> Dict[str, Any]:
+        if not self._epg_reads_ready():
+            return {"now": "", "next": ""}
         return self.epg.now_next(tvg_id)
 
     # -- EPG channel-id resolution -------------------------------------------
@@ -1208,6 +1304,14 @@ class IPTVManager:
             self._epg_id_cache.clear()
         return self._epg_map
 
+    def _epg_reads_ready(self) -> bool:
+        """False only during the one-time background build of the guide index
+        on a database predating it (cache._build_epg_index_async). Reads made
+        before it lands would be full table scans — 65 ms per query on a real
+        278k-programme guide, times two per visible tile on the GUI thread —
+        so callers get "no guide data" instead for those few seconds."""
+        return bool(getattr(self.cache, "epg_index_ready", True))
+
     def epg_channel_id(self, tvg_id: str, name: str = "") -> str:
         """Resolve a playlist channel to a guide channel id.
 
@@ -1223,6 +1327,8 @@ class IPTVManager:
         cached = self._epg_id_cache.get(key)
         if cached is not None:
             return cached
+        if not self._epg_reads_ready():
+            return ""  # deliberately not memoized — re-resolved once indexed
         cid = ""
         if tvg_id and self.cache.epg_has_channel(tvg_id):
             cid = tvg_id

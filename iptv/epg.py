@@ -248,16 +248,25 @@ class EPGManager:
                             dst.write(block)
                     os.remove(tmp_path)
                     tmp_path = gz_path
-                programs, channels = parse_xmltv(tmp_path, on_progress=on_progress,
-                                                 with_channels=True)
-                if not programs:
-                    # An empty parse (broken/foreign payload) must never wipe
-                    # a previously good guide — save_epg replaces per-url rows.
-                    raise ValueError("XMLTV parse produced no programmes")
-                self.cache.save_epg(url, programs, channels)
-                self.channels_version += 1
-                ok = True
-                count = len(programs)
+                # Local import: manager imports this module at load time.
+                from .manager import cyclic_gc_deferred
+                # A guide parse allocates hundreds of thousands of dicts — the
+                # cyclic collector would otherwise stop every thread for a full
+                # heap walk every ~70k of them (see cyclic_gc_deferred). The
+                # download above is deliberately NOT covered: it can run for
+                # minutes, and only the CPU-bound part needs the suspension.
+                with cyclic_gc_deferred():
+                    programs, channels = parse_xmltv(
+                        tmp_path, on_progress=on_progress, with_channels=True)
+                    if not programs:
+                        # An empty parse (broken/foreign payload) must never
+                        # wipe a previously good guide — save_epg replaces
+                        # per-url rows.
+                        raise ValueError("XMLTV parse produced no programmes")
+                    self.cache.save_epg(url, programs, channels)
+                    self.channels_version += 1
+                    ok = True
+                    count = len(programs)
             except Exception as exc:
                 logger.warning("EPG update failed for %s: %s", url, exc)
             finally:

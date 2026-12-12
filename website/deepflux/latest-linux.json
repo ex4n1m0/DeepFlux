@@ -1,8 +1,8 @@
 {
   "version": "9.8",
   "file": "DeepFlux-9.8-Linux-x86_64.AppImage",
-  "size": 689371640,
-  "sha256": "b65e10bfb2e32d750123153b044ef72c26c9bdd89034fd158d84c534f61088d7",
-  "released": "2026-12-05",
-  "notes": "DeepFlux 9.8 for Linux catches up with Windows since 7.8: the built-in agent now runs on an uncensored DeepSeek model, with a reasoning-effort setting; agent video tools find and download videos from web pages; every chat is saved under Tasks; background music in the Agent tab; a one-time logo intro in the mini player; a System Health tab; better IPTV (VOD detection, a per-source content override, posters); and the YouTube downloader can update itself in-app."
+  "size": 744442360,
+  "sha256": "fbfb8d78e7bdff605a03d908e692a242300863dffde1fb6fed142b2a44f78be2",
+  "released": "2026-12-08",
+  "notes": "DeepFlux 9.8 for Linux now bundles FFmpeg - works on SteamOS 3.6+ (Steam Deck) and other immutable distros with no package manager. Same app as Windows 9.8: uncensored DeepSeek agent with reasoning effort, video tools, saved tasks, background music, one-time logo intro, System Health tab, IPTV improvements, and the in-app yt-dlp updater."
 }

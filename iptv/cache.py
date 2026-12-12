@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -19,6 +20,39 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+# --- per-channel guide reads -------------------------------------------------
+# Every "what is on now" read filters on channel_id alone. The epg primary key
+# is (url, channel_id, start), and with url unconstrained SQLite cannot use it
+# — so each lookup was a FULL TABLE SCAN. Measured 2026-12-12 on a real
+# 278,328-programme guide: 65 ms per query, two per visible live tile, all on
+# the GUI thread (the grid: a 2-4 s freeze per scroll/section switch and per
+# minute; the list view: per ROW, 2 min 15 s frozen for one 5,351-channel
+# source). With this index the same query takes 6 us.
+_EPG_CHANNEL_INDEX = "idx_epg_channel_start"
+_EPG_CHANNEL_INDEX_SQL = (
+    f"CREATE INDEX IF NOT EXISTS {_EPG_CHANNEL_INDEX} ON epg(channel_id, start)")
+# The one-time background build waits this long before asking for the write
+# lock, so the startup sweep's first reads are never queued behind it.
+_EPG_INDEX_BUILD_DELAY = 1.0
+_EPG_INDEX_FAST_ATTEMPTS = 6   # the failed attempt that gets logged at WARNING
+
+# --- playlist payload codec --------------------------------------------------
+# A big provider's cached payload is tens of MB. Decoding or encoding it in
+# ONE json call is ONE C call that holds the GIL for its whole duration
+# (measured 2026-12-12 on a real 51.9 MB / 78k-entry payload: json.loads
+# 0.64 s, json.dumps 0.44 s) — every other thread, the GUI included, is frozen
+# for that long and no switch interval can interrupt a C call. Both directions
+# therefore work in small pieces: a list is encoded one element per call and a
+# stored object is decoded one list element per call. What remains whole is
+# the final string assembly and SQLite's own UTF-8 conversion on bind and
+# fetch — plain copies of ~10-30 ms each, against 440-640 ms for the one-shot
+# calls. The on-disk format is unchanged (exactly json.dumps output), so
+# existing caches need no migration.
+_sleep = time.sleep           # module-level seam for the retry-loop tests
+_json_encoder = json.JSONEncoder(ensure_ascii=False)
+_json_scanner = getattr(json.JSONDecoder(), "scan_once", None)
+_JSON_WS = re.compile(r"[ \t\n\r]*")
 
 
 _SCHEMA = """
@@ -111,6 +145,113 @@ CREATE TABLE IF NOT EXISTS metadata_overrides (
 """
 
 
+def _encode_list(value: list) -> str:
+    """``json.dumps(value, ensure_ascii=False)`` for a top-level list, with
+    ONE encoder call per element.
+
+    One C call holds the GIL for its whole duration, so no encoder call may
+    cover more than one element — the bound has to be on SIZE, not on the
+    element count: the big provider's ``series`` list is 6,654 entries of up
+    to 258 KB each, and fixed 2,000-entry chunks were up to 10.5 MB and
+    102 ms per call (measured 2026-12-12). One element is ~2 ms. The join is
+    a single C call as well, but between its elements it runs the encoder
+    (Python code), where another thread can take the GIL; only the final
+    copy is uninterruptible. The brackets are spliced into that same join —
+    ``"[" + body + "]"`` would copy the whole list twice more."""
+    return "".join(("[", ", ".join(map(_json_encoder.encode, value)), "]"))
+
+
+def _dumps_payload(payload: Dict[str, Any]) -> str:
+    """``json.dumps(payload, ensure_ascii=False)``, encoded in small pieces.
+
+    Byte-identical to the one-shot call for the payloads we write (string
+    keys, list/scalar values). Lists go through :func:`_encode_list`, and the
+    top level is assembled from the pieces without copying them again."""
+    if not all(isinstance(k, str) for k in payload):
+        return json.dumps(payload, ensure_ascii=False)  # non-string keys: let json coerce
+    enc = _json_encoder.encode
+    parts: List[str] = ["{"]
+    for n, (key, value) in enumerate(payload.items()):
+        parts.append(f"{enc(key)}: " if n == 0 else f", {enc(key)}: ")
+        parts.append(_encode_list(value) if isinstance(value, list) else enc(value))
+    parts.append("}")
+    return "".join(parts)
+
+
+def _loads_payload(text: str) -> Dict[str, Any]:
+    """``json.loads(text)`` for a playlist payload, decoded in small pieces.
+
+    Only the top level is walked by hand; each list element is handed to the
+    stdlib scanner whole. ``scan_once`` returns ``(value, end)`` for the JSON
+    value starting at ``end`` and — unlike ``raw_decode`` — tolerates more
+    text after it. Raises ValueError on anything that is not a well-formed
+    JSON object (the caller treats that as no cache, same as a corrupt dump).
+    """
+    if _json_scanner is None:  # pragma: no cover - stdlib always exposes it
+        return json.loads(text)
+    n = len(text)
+    ws = _JSON_WS.match
+
+    def bad(what: str) -> ValueError:
+        return ValueError(f"playlist payload is not valid JSON ({what})")
+
+    i = ws(text, 0).end()
+    if i >= n or text[i] != "{":
+        raise bad("not an object")
+    i = ws(text, i + 1).end()
+    out: Dict[str, Any] = {}
+    after_comma = False
+    while True:
+        if i < n and text[i] == "}" and not after_comma:
+            if ws(text, i + 1).end() != n:
+                raise bad("trailing data after the object")
+            return out
+        try:
+            key, i = _json_scanner(text, i)
+        except StopIteration as exc:
+            raise bad("expected a key") from None
+        if not isinstance(key, str):  # json.loads only accepts string keys
+            raise bad("key is not a string")
+        after_comma = False  # a member followed the comma, as required
+        i = ws(text, i).end()
+        if i >= n or text[i] != ":":
+            raise bad("expected ':'")
+        i = ws(text, i + 1).end()
+        if i < n and text[i] == "[":
+            i = ws(text, i + 1).end()
+            items: List[Any] = []
+            while True:
+                if i >= n:
+                    raise bad("unterminated list")
+                if text[i] == "]":
+                    i += 1
+                    break
+                try:
+                    obj, i = _json_scanner(text, i)
+                except StopIteration:
+                    raise bad("expected a list element")
+                items.append(obj)
+                i = ws(text, i).end()
+                if i < n and text[i] == ",":
+                    i = ws(text, i + 1).end()
+                    if i < n and text[i] == "]":
+                        raise bad("trailing comma in a list")  # json rejects [1,]
+                elif not (i < n and text[i] == "]"):
+                    raise bad("expected ',' or ']'")
+            out[key] = items
+        else:
+            try:
+                out[key], i = _json_scanner(text, i)
+            except StopIteration:
+                raise bad("expected a value")
+        i = ws(text, i).end()
+        if i < n and text[i] == ",":
+            i = ws(text, i + 1).end()
+            after_comma = True  # a member MUST follow: json rejects {"a":1,}
+        elif not (i < n and text[i] == "}"):
+            raise bad("expected ',' or '}'")
+
+
 class IPTVCache:
     """Thin SQLite wrapper used across the IPTV subsystem."""
 
@@ -120,7 +261,17 @@ class IPTVCache:
         self.db_path = os.path.join(self.data_dir, "iptv_cache.sqlite3")
         self._local = threading.local()
         self._init_lock = threading.Lock()
+        # False only while a one-time background build of the guide index is
+        # still pending on an existing database (see _init_schema).
+        self._epg_index_ready = True
         self._init_schema()
+
+    @property
+    def epg_index_ready(self) -> bool:
+        """True once per-channel guide reads are indexed (cheap). While this is
+        False the manager answers "no guide data" instead of scanning the whole
+        table per tile — see :attr:`IPTVManager.epg_now_next_for`."""
+        return self._epg_index_ready
 
     # -- connection handling -------------------------------------------------
     def _conn(self) -> sqlite3.Connection:
@@ -186,7 +337,85 @@ class IPTVCache:
                 "CREATE INDEX IF NOT EXISTS idx_watch_progress_updated "
                 "ON watch_progress(updated_at DESC)"
             )
+            # Guide index (see _EPG_CHANNEL_INDEX_SQL). Instant on an empty
+            # table — every fresh database. On an existing guide it is a
+            # one-time sort of the whole table (0.3 s per 278k rows), which
+            # must NOT run here: this runs on the GUI thread that constructs
+            # the manager. A background thread builds it instead, and until it
+            # lands the manager skips the per-tile reads rather than scan.
+            if not self._epg_index_exists(conn):
+                if conn.execute("SELECT 1 FROM epg LIMIT 1").fetchone() is None:
+                    conn.execute(_EPG_CHANNEL_INDEX_SQL)
+                else:
+                    self._epg_index_ready = False
             conn.commit()
+        if not self._epg_index_ready:
+            self._build_epg_index_async()
+
+    @staticmethod
+    def _epg_index_exists(conn: sqlite3.Connection) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+            (_EPG_CHANNEL_INDEX,)).fetchone() is not None
+
+    def ensure_epg_index(self) -> None:
+        """Create the guide index if it is missing (idempotent). Worker threads
+        only — on a populated table this is a whole-table sort under the write
+        lock. Called after every guide save, which is the natural moment: the
+        rows were just rewritten anyway."""
+        conn = self._conn()
+        if not self._epg_index_exists(conn):
+            conn.execute(_EPG_CHANNEL_INDEX_SQL)
+            conn.commit()
+        self._epg_index_ready = True
+
+    def _build_epg_index_async(self) -> None:
+        """One-time migration for databases created before the guide index: a
+        daemon thread runs :meth:`_build_epg_index_loop`."""
+        try:
+            threading.Thread(target=self._build_epg_index_loop,
+                             name="iptv-epg-index", daemon=True).start()
+        except RuntimeError:
+            # "can't start new thread". This runs from the GUI thread that
+            # builds the Play tab: constructing the cache must not fail —
+            # build inline, once (0.3 s per 278k rows), instead.
+            try:
+                self.ensure_epg_index()
+            except sqlite3.Error:
+                logger.debug("EPG index build failed inline (database busy)",
+                             exc_info=True)
+
+    def _build_epg_index_loop(self) -> None:
+        """Try until the guide index exists. Never gives up.
+
+        Without the index the manager answers "no guide data" (see
+        IPTVManager._epg_reads_ready), and nothing else retries: a concurrent
+        writer (guide/playlist save) can hold the lock longer than SQLite's
+        busy timeout, and a full or read-only database fails on every launch
+        — the guide would stay hidden for the whole session (independent
+        reviews 2026-12-12). The delay grows 5, 10, 15 ... s up to a minute
+        for the rest of the session, so once the disk has room again the
+        guide comes back without a restart; one WARNING at attempt
+        ``_EPG_INDEX_FAST_ATTEMPTS``, DEBUG before and after it. The first
+        delay lets the startup sweep finish reading before the build takes
+        the write lock."""
+        _sleep(_EPG_INDEX_BUILD_DELAY)
+        attempt = 0
+        while True:
+            if self._epg_index_ready:  # a guide save may have got there first
+                return
+            attempt += 1
+            try:
+                self.ensure_epg_index()
+                logger.info("EPG guide index ready")
+                return
+            except Exception as exc:  # sqlite errors, and anything else:
+                # this thread has no caller to report to
+                delay = min(5.0 * attempt, 60.0)
+                log = logger.warning if attempt == _EPG_INDEX_FAST_ATTEMPTS else logger.debug
+                log("EPG guide index build attempt %d failed: %s — guide data stays "
+                    "hidden until it succeeds; retrying in %.0f s", attempt, exc, delay)
+                _sleep(delay)
 
     def close(self) -> None:
         conn = getattr(self._local, "conn", None)
@@ -199,7 +428,7 @@ class IPTVCache:
         conn = self._conn()
         conn.execute(
             "INSERT OR REPLACE INTO playlists(source_id, updated_at, url_tvg, payload) VALUES(?,?,?,?)",
-            (source_id, time.time(), url_tvg, json.dumps(payload, ensure_ascii=False)),
+            (source_id, time.time(), url_tvg, _dumps_payload(payload)),
         )
         conn.commit()
 
@@ -210,8 +439,13 @@ class IPTVCache:
         if row is None:
             return None
         try:
-            return json.loads(row["payload"])
+            return _loads_payload(row["payload"])
         except Exception:
+            # Treated as no cache (the source is reloaded); a multi-MB cache
+            # that is silently discarded on every launch would be invisible
+            # without this line.
+            logger.debug("Cached playlist payload for %s is unreadable",
+                         source_id, exc_info=True)
             return None
 
     def playlist_age(self, source_id: str) -> Optional[float]:
@@ -286,6 +520,14 @@ class IPTVCache:
             (url, time.time(), len({r[0] for r in rows})),
         )
         conn.commit()
+        # Idempotent no-op once the index exists; the retry path for a database
+        # whose one-time background build (see _build_epg_index_async) lost
+        # against the write lock. The guide itself is already committed, so a
+        # failure here must not turn the update into a reported failure.
+        try:
+            self.ensure_epg_index()
+        except sqlite3.Error:
+            logger.debug("EPG index ensure deferred (database busy)", exc_info=True)
 
     def epg_has_channel(self, channel_id: str) -> bool:
         row = self._conn().execute(
@@ -531,4 +773,9 @@ class IPTVCache:
 
 
 def default_data_dir() -> str:
-    return str(Path.home() / ".deeptorrent" / "iptv")
+    """~/.deeptorrent/iptv. ``DF_IPTV_DATA_DIR`` overrides it — the test suite
+    points it at a temp dir (tests/conftest.py), because several tests build a
+    manager/tab without a data_dir and used to open, migrate and extend the
+    user's REAL cache database on every run (found 2026-12-12)."""
+    return os.environ.get("DF_IPTV_DATA_DIR") or str(
+        Path.home() / ".deeptorrent" / "iptv")

@@ -1,14 +1,14 @@
 {
-  "version": "v0.25.24",
+  "version": "v0.25.143",
   "asset": "Jackett.Installer.Windows.exe",
-  "size": 44324572,
-  "sha256": "f6f2af0e4b9e30ae743cf8e3d084b2545c64ec81a10932688d334455362b10ec",
-  "downloaded": "2026-11-23",
+  "size": 44388228,
+  "sha256": "ae61b4d0dead2df053d0597cece9ec73fc0d6e9d9a874bb2ea33fc7a419ec0e7",
+  "downloaded": "2026-12-12",
   "linux": {
-    "version": "v0.25.24",
+    "version": "v0.25.143",
     "asset": "Jackett.Binaries.LinuxAMDx64.tar.gz",
-    "size": 52576961,
-    "sha256": "f45d4e0fc10e5f5e0b4b51f5cf5141ac2db93bda6280fcbeff740ae47359703c",
+    "size": 52782365,
+    "sha256": "51612f068c6ed19d502503d8aba7ba8d952820e96281feb469432a3bc47b6aed",
     "source": "github-api-digest"
   }
 }

@@ -22,6 +22,25 @@ logger = logging.getLogger(__name__)
 # to import the heavy chain to ask.
 _MINI_BOOT_SUPPORTED = sys.platform in ("win32", "linux")
 
+# Background work must yield to the UI thread (owner directive 2026-12-12: "I
+# would prefer a slower process and keep the app responsive"). Python threads
+# have no priorities: a CPU-bound worker (IPTV playlist/guide parse, agent
+# streaming, ...) holds the GIL one switch interval at a time, and the GUI
+# thread — which needs it for every event it dispatches — waits out each
+# slice. At CPython's default 5 ms that convoy left the GUI thread blocked
+# 41 % of the time during a 13 s guide parse, in stalls up to 175 ms
+# (measured 2026-12-12); 1 ms cuts that to under 1 % for ~4 % more background
+# time. The knee sits between 2 ms and 5 ms — 1 ms keeps a margin below it.
+GIL_SWITCH_INTERVAL = 0.001
+
+
+def _shorten_gil_switch_interval() -> None:
+    """See GIL_SWITCH_INTERVAL."""
+    try:
+        sys.setswitchinterval(GIL_SWITCH_INTERVAL)
+    except (ValueError, OverflowError):  # pragma: no cover - the constant is valid
+        pass
+
 
 def _enable_crash_log() -> None:
     """Windowed builds have no console — native faults (extension code, GC
@@ -497,6 +516,7 @@ def _decide_boot(targets: List[str], mini_supported: bool) -> str:
 
 def main() -> None:
     _enable_crash_log()
+    _shorten_gil_switch_interval()
     # Linux: the Play tab embeds mpv/VLC video via X11 window IDs, and
     # Wayland has no cross-client window embedding — so default Qt to xcb
     # (XWayland on Wayland sessions). An explicit QT_QPA_PLATFORM from the

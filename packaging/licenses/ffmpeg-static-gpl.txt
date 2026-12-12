@@ -1,32 +1,34 @@
 DeepFlux — Third-party license notice for the bundled static FFmpeg (Linux)
 ==============================================================================
 
-The Linux AppImage bundles a STATIC FFmpeg binary (ffmpeg + ffprobe) at
-_internal/ffmpeg/. This is a GPL-licensed build from the BtbN/FFmpeg-Builds
-project (https://github.com/BtbN/FFmpeg-Builds), which compiles FFmpeg with
-GPL components enabled (x264, x265, libvidstab, etc.).
+The Linux AppImage bundles a STATIC FFmpeg binary (ffmpeg) at
+_internal/ffmpeg/. This is an LGPL-licensed build from the BtbN/FFmpeg-Builds
+project (https://github.com/BtbN/FFmpeg-Builds), compiled WITHOUT GPL
+components (no x264/x265 encoders). DeepFlux only remuxes/concatenates —
+it never encodes — so the LGPL configuration is sufficient.
 
 FFmpeg
   Copyright (c) FFmpeg developers.
   Homepage: https://ffmpeg.org
-  License: GNU GPL v2 or later (this build configuration)
+  License: GNU LGPL v2.1 or later (this build configuration)
   Source:   https://git.ffmpeg.org/ffmpeg.git
 
 Build scripts and configuration:
   https://github.com/BtbN/FFmpeg-Builds
 
 This program is free software; you can redistribute it and/or modify it
-under the terms of the GNU General Public License as published by the Free
-Software Foundation; either version 2 of the License, or (at your option)
-any later version.
+under the terms of the GNU Lesser General Public License as published by
+the Free Software Foundation; either version 2.1 of the License, or (at
+your option) any later version.
 
 The complete corresponding source code for the exact FFmpeg version bundled
 is available from the FFmpeg git repository at the tag identified by
 `ffmpeg -version` output. The build configuration is published in the
 BtbN/FFmpeg-Builds repository.
 
-NOTE: The Windows build bundles its own FFmpeg (also GPL). The Linux
-libmpv dependency closure (_internal/mpvlibs/) links FFmpeg libraries
+NOTE: The Windows build bundles its own FFmpeg (GPL, with encoders). The
+Linux libmpv dependency closure (_internal/mpvlibs/) links FFmpeg libraries
 under LGPL — that is a SEPARATE copy, dynamically linked, covered by
 mpv-ffmpeg-lgpl.txt. The static binary here is the standalone tool used
 by dlmgr/ffmpeg.py for remuxing, concatenation, and subtitle embedding.
+ffprobe is NOT bundled on Linux (find_ffprobe degrades gracefully).

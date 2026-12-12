@@ -132,6 +132,21 @@
   call `config.to_file(default_config_path())`. An unpatched GUI-tab test once
   wiped a user's real config (sources + API keys) with test defaults.
 
+- KNOWN, NOT FIXED (found 2026-12-12): only config.json and — since that
+  day — the IPTV cache are isolated. The suite and
+  `packaging/verify_boot.py` still run everything else against the REAL
+  `~/.deeptorrent`. Measured after one gate pass + one boot smoke:
+  `dlmgr_folders.json` was OVERWRITTEN by an existing test with a pytest
+  temp path (the download manager's memo of extra save folders: the
+  default folder is always used and a missing folder is ignored, but the
+  owner's own extra folders are gone from it); `torrents_state.json` +
+  `.bak` were rewritten (same content while the list is empty); the real
+  browser profile was opened (`browser/`: user_prefs.json, home-page
+  visit counters in history.sqlite, Cookies, cache). Fixing it is an open
+  owner decision — most likely by redirecting the app home for the whole
+  suite in one fixture instead of path by path (not tried). Until then a
+  full-suite run on the owner's machine has this side effect: say so.
+
 ## Build / package
 - App bundle: `python -m PyInstaller packaging/app.spec --clean --noconfirm`
   → `dist/DeepFlux/` (onedir; launcher `DeepFlux.exe` + `_internal/`).
@@ -356,6 +371,11 @@
   version" line — a pre-commit hook in .git/hooks/ re-syncs it from
   installer.iss MyAppVersion on every commit and auto-stages the change;
   if the hook is missing on a fresh clone, reinstall it from this note).
+  9.9 (2026-12-12): first bumped in the WORKING TREE ONLY for the
+  owner's local test ("make this version 9.9 but open locally for me to
+  test first"); after "looks perfect, full release" the same evening it
+  went through the full ritual — the facts are in the release bullet at
+  the end of "Linux build (CI-only…)" ("WINDOWS + LINUX RELEASE 9.9").
 - Live stats (since 3.8): the app sends an anonymous usage ping
   (`infra/telemetry.py`, started by GUI `__init__` and the CLI Repl, stopped
   in closeEvent/shutdown with a best-effort "leave" note) to
@@ -547,6 +567,19 @@
   old file → `vercel --prod --yes --scope timedivision`, and now ALSO
   write `latest-linux.json` (version/file/size/sha256 of the deployed
   AppImage) for the auto-updater.
+- LINUX CI FFmpeg PIN (found 2026-12-12, at the 9.9 release): the
+  workflow's FFmpeg download used the ROLLING `latest` release of
+  BtbN/FFmpeg-Builds with a fixed sha256 — `latest` is re-uploaded
+  whenever a new autobuild lands, so the pin had silently expired four
+  days after it was written and the next dispatch would have failed at
+  `sha256sum -c`. Now pinned to a DATED `autobuild-<date>` tag
+  (immutable URL + the API's asset digest, which IS the sha256). To
+  move to a newer build: list the newest `autobuild-*` release's assets
+  through the API and pin that asset's URL and digest — never the
+  `latest` asset (its bytes differ from the dated tarballs even for the
+  same source commit). The dated tarball's folder carries the full
+  version; the workflow copies `/tmp/ffmpeg-*/bin/ffmpeg`, so either
+  layout fits.
 - LINUX RELEASE 9.8 (2026-12-05, owner: "update the linux version to
   match the windows version"; the first Linux release since 7.8, so 9
   versions of app changes shipped at once): AppImage live (689371640
@@ -1251,9 +1284,206 @@
     _signals.search_done, seq-guarded — the seq is bumped on EVERY
     _on_search path, incl. clearing the box and the folder-scope toggle,
     so a late result can never overwrite a restored view).
+- IPTV BULK-WORK RESPONSIVENESS (2026-12-12, owner: "when we
+  select a large IPTV source, the whole app hangs … i would prefer a
+  slower process and keep the app responsive"). Process priority was
+  already below-normal and cannot help — the GUI thread froze on work
+  done ON it and on GIL holds. Durable rules — do not regress:
+  * EPG READS ARE INDEXED. The `epg` table's PK is
+    (url, channel_id, start), so a `channel_id = ?` lookup was a FULL
+    scan: 65–70 ms x 2 per tile/row ON THE GUI THREAD (measured: one
+    5,351-channel section in List view took 127 s).
+    `idx_epg_channel_start ON epg(channel_id, start)` (6 µs) is built
+    synchronously only on an EMPTY table; on an existing database a
+    daemon thread builds it (`_build_epg_index_loop`, 0.3 s per 278k
+    rows, done ~1.5 s after startup; built inline if no thread can be
+    started) and NEVER gives up — the delay grows 5, 10, 15 … s up to a
+    minute: a full or read-only database must not hide the guide for the
+    whole session (one WARNING with the cause). While
+    `cache.epg_index_ready` is False, `IPTVManager.epg_now_next` /
+    `epg_channel_id` answer EMPTY (never memoized): guide text is blank
+    only for the first moments of the FIRST launch after the update,
+    by design. `save_epg` re-ensures the index after every commit. Any
+    new query against `epg` by channel must use it — check `EXPLAIN
+    QUERY PLAN` (test_cache_epg_reads_use_the_channel_index).
+  * LIST VIEW: no database read per row while rows are built — "Now
+    Playing" is filled for VISIBLE rows only: after the build, on a
+    120 ms scroll/resize debounce, and in `ContentList.showEvent` (the
+    view switch calls `set_items` BEFORE the stack shows the list and
+    the end-of-build refresh bails out on a hidden widget — without
+    the showEvent pass the column stayed blank until the 60 s tick;
+    review 2026-12-12). A QHeaderView column must NOT be in
+    ResizeToContents mode while rows are added to a VISIBLE table:
+    Qt recomputes it from EVERY row after EVERY cell (quadratic —
+    4.6 s per 1,000-row batch near the end of a 5,351-row build, 14 ms
+    with the mode off); switch it on once after the build.
+  * SIDEBAR: the publish path calls
+    `_rebuild_sidebar(changed=<source id>)` — only that source's
+    top-level item is swapped in place when the top-level ids are
+    unchanged (`takeTopLevelItem` + `del` frees the old subtree;
+    measured: 21,003 wrappers → 2, no leak). Expanded/current state is
+    snapshotted and restored exactly like the full rebuild — a node
+    that vanished leaves nothing selected. (Qt moves the selection on
+    to the next source only when the REMOVED node was the current one;
+    a nested current node just becomes invalid, and a current source
+    node always gets its key back from the restore — probed.)
+  * GIL: `main.GIL_SWITCH_INTERVAL = 0.001` (`sys.setswitchinterval`;
+    CPython's 5 ms default let a worker starve the GUI thread — 41 %
+    blocked during a guide parse). One long C call still holds the
+    GIL: the cached playlist payload (52 MB) goes through the PIECEWISE
+    codec in iptv/cache.py — `_encode_list` makes ONE encoder call per
+    list element and `_loads_payload` one scanner call per element (the
+    bound must be on SIZE, not on element count: 2,000-entry chunks
+    were 10.5 MB / 102 ms on the big provider's series list; the largest
+    single call is now ~2 ms; what stays whole are the final string
+    joins, ~20–40 ms). Byte-
+    identical to `json.dumps(payload, ensure_ascii=False)` and as
+    strict as `json.loads`; a new TOP-LEVEL payload field must stay a
+    list/scalar (anything nested inside list elements is fine).
+    `manager.cyclic_gc_deferred()` suspends the cyclic collector
+    around bulk loads (a full collection walks every loaded playlist:
+    70–100 ms pauses); nestable across threads, "was GC on?" is
+    decided at the OUTERMOST entry only (deciding per entry left GC
+    off for the whole session whenever the second entrant exited last
+    — the normal sweep + guide-update overlap), and every suspension
+    is bounded by `GC_DEFER_MAX_S` (600 s, best-effort timer) — a
+    half-dead provider can keep a load running for hours. The EPG
+    worker covers parse + save, never the download.
+  * GRID: the pack slack is `max(12 px, scrollbar extent + 2)`
+    (`ContentGrid._pack_slack`). A slack BELOW the vertical scrollbar's
+    extent makes tiles sized while it is hidden too wide once it
+    shows: Qt drops the last column, the extra row needs the scrollbar,
+    the resize handler sizes narrower tiles, they fit, it hides, the
+    wide tiles come back (a 7-row grid flipped ~1,900 times in 4 s
+    with a 17 px scrollbar). The shipped app never hit it — its
+    stylesheet scrollbar is 10 px — so the tiles there are exactly as
+    before; do NOT "reserve" the scrollbar width from the viewport
+    (that shrinks every non-scrolling grid). Pinned physically too: 5
+    columns packed with 10 / 17 / 20 / 30 px scrollbars
+    (test_grid_packs_its_columns_under_any_scrollbar_width).
+    resizeEvent triggers ONE deferred artwork scan per burst, never one
+    per event.
+  * MEASURE UNDER THE APP STYLESHEET. A standalone `IPTVTab` has no
+    stylesheet: its scrollbar is the platform default (17 px, not the
+    app's 10 px) and styled widgets cost less. An unstyled harness
+    reported a tile flip-flop the shipped app never had and understated
+    the sidebar rebuild (~0.4 s under the real QSS). Apply MainWindow's
+    stylesheet first. And an OLD-code baseline needs the database
+    WITHOUT the guide index — a scratch copy that once gained it makes
+    the old code look fast.
+  * TESTS NEVER OPEN THE REAL `~/.deeptorrent/iptv` CACHE:
+    `cache.default_data_dir()` honours `DF_IPTV_DATA_DIR`,
+    tests/conftest.py sets it for every test and
+    packaging/verify_boot.py for its local runs (the suite used to
+    build `IPTVTab(DeeptorrentConfig())` against the real database).
+  * Measured under the app stylesheet on a copy of the real cache
+    (GUI blocked / worst single stall, old code without the index →
+    new): select the big source 5.81 s / 4.1 s → 0.00 s / 49 ms; Live
+    TV chip 3.53 s / 3.5 s → 0.00 s / 28 ms; List view 127.5 s /
+    40.8 s → 0.00 s / 24 ms; 60 s guide pass 1.79 s → 0.00 s; startup
+    sweep 2.57 s / 1.2 s → 0.55 s / 0.42 s; background playlist
+    rebuild 1.54 s / 0.55 s → 0.18 s / 0.12 s; background guide parse
+    4.37 s → 0.09 s; M3U re-parse of 72k entries 0.89 s / 0.69 s →
+    0.32 s / 0.15 s. LEFT IN SCOPE BY DECISION (owner call, not
+    bugs): leaving a ~67k-row section still freezes ~0.45 s
+    (`ContentGrid.clear` tears down one Shiboken wrapper per row —
+    wrapper-free rows measured 421 ms → 12 ms clear and 775 ms →
+    81 ms build, but need a ~24-site row-identity rewrite of
+    ContentGrid); the big provider's sidebar subtree costs ~0.4 s once
+    per publish (3,572 categories with year nodes, built on the GUI
+    thread); a pure-Python M3U re-parse still costs the GUI ~0.3 s in
+    small stalls over ~2 s; and the collector's FIRST pass after a big
+    provider loads is a single ~50–70 ms pause (it scans everything
+    just loaded once — the deferred work happening in one go).
+  * Tests: the "UI responsiveness" section of tests/test_iptv.py
+    plus the grid-comfort additions right after it (29 new tests).
   * Known gaps (pre-existing, kept): reload_config does not re-apply the
     enable_* provider flags (manager is constructed once); the scoped
     folder search still filters on the GUI thread (usually a small slice).
+- IPTV INFO VIEW OVER THE PLAYER (owner design 2026-12-12: "use the
+  actual player window to show the poster and metadata"): Select (tile
+  button or a single click) opens the info view (`DetailPanel`) over the
+  player's WHOLE picture area — it used to be a 360–560 px strip on the
+  left. Durable rules — do not regress:
+  * `_layout_detail_overlay` sets the view to the video stack's exact
+    rect (`vs.mapTo(player)`, full size) + `raise_()`; it never covers
+    the control bar. ANY playback start hides it (`_play_item`; the ▶
+    Play button inside the view emits `play_requested`). Select again
+    WHILE something plays shows it OVER the picture until ✕ — playback
+    and sound go on underneath (measured on a real window: 0 red pixels
+    of the test video visible, time-pos advancing). The view is a child
+    of the PlayerWidget, NOT of the video surface: raise_() makes Qt
+    give it a native window above mpv's; a plain child of the SURFACE
+    cannot cover mpv (measured: 92 % of the video still visible).
+  * The tab's event filter watches the VIDEO STACK (Resize + Move), not
+    the player: the player's Resize event arrives before its layout has
+    sized the stack (the view ended 20 px short when the status line
+    wrapped), and the stack also resizes when the control bar changes
+    alone (the now-playing strip).
+  * LAYOUT: from `_DETAIL_TWO_COL_WIDTH` (620 px) up, the page is title
+    row / wrapping action row / POSTER | TEXT; below it one column with
+    the artwork between the facts and the synopsis (the old look).
+    `_fit_backdrop` (always DEFERRED — it needs the room left under the
+    title and action rows) sizes the poster column to the picture:
+    fitted in column limit × room, so a portrait poster ends
+    height-driven and large, a landscape logo gets a wider column, a
+    channel placeholder keeps its own size, nothing scales beyond 2×
+    its native size, and the text column always keeps
+    `_DETAIL_TEXT_MIN` (360 px). Count the label's 2 px of border, or a
+    room-filling poster starts a scrollbar.
+  * `_WrapRow` lays the action buttons out at natural width and wraps
+    them when narrow; HIDDEN buttons are not laid out at all, and its
+    minimumSizeHint is the widest visible button (the ResponsiveRow
+    lesson) so it can shrink far enough to wrap.
+  * `QLabel.setPixmap()` CLEARS the text, even for a null pixmap: the old
+    `setText("Loading artwork…"); setPixmap(QPixmap())` pairs never
+    showed their message. Use `_set_backdrop_state`.
+  * A text state also clears `_artwork_pm`, or the previous cover came
+    back on the next resize.
+  * THE POSTER IS THE PICTURE (owner note 2026-12-12: "sometimes the movie
+    poster opens and after it shows another image from the movie"). The
+    view used to ask for `backdrop or poster` in three places — on open,
+    in `_apply_metadata` (only while the label was still empty, and the
+    url guard then dropped the poster answer that was still downloading)
+    and so on every later open (metadata is merged into the live item) —
+    so which image it showed depended on timing and on history. Now
+    `_picture_urls(item) -> (picture, still)` is the ONE place that
+    decides: poster first (what the grid tile shows); a backdrop/still is
+    the picture only when there is no poster; the same URL twice is no
+    second image. `show_item` and `_apply_metadata` both go through it,
+    and metadata fetches a newly found poster whenever it is not what is
+    on show (never gated on the label being empty).
+  * The still is SECONDARY: `DetailPanel.still` (`_SparePicture`, in the
+    text column under the synopsis, stretch 100 against the tail
+    stretch) draws only into the room the text leaves free — sizeHint
+    1×1, so it can never make the page scroll; nothing is drawn below
+    `_SparePicture.TOO_SMALL` (240×150); aspect kept, never above 2×
+    its native size. In the single-column layout it is a plain 16:9
+    block (`set_block(True)`, applied on EVERY layout pass BEFORE the
+    mode-change check — the panel starts single-column, so its first
+    resize is no "switch"). No still for a series (its episode list owns
+    that room), a channel, an Identify pick or Clear match.
+    `_show_still(url)` resets the slot and `_apply_still` drops a late
+    answer by url; a failed or undecodable still HIDES the slot (a
+    failed download used to return from the url guard and leave the
+    reserved slot open).
+  * Tests: `test_info_view_*` (23) + `test_select_covers_the_picture_and_
+    play_hands_the_area_back` at the end of tests/test_iptv.py; 52
+    re-introduced-bug mutants killed (20 layout + 32 picture/still,
+    2026-12-12 — each bug put back alone must fail its test; the driver
+    and the mutant lists were scratch tools, not in the repo). The
+    native-window cover itself needs a real window (a scratch probe) —
+    offscreen cannot show it.
+  * TEST-WRITING RULE found the same day: a test in tests/test_iptv.py
+    that builds a `QPixmap` or a widget must call `_qt_app()` itself
+    FIRST and must be run ALONE once (`-k <name>`). The file creates
+    the application lazily (`QApplication.instance() or QApplication([])`
+    at ~60 sites), so such a test otherwise passes only after another
+    test made it — and alone in a process a pixmap built before any
+    QApplication is a Qt qFatal that ABORTS pytest (rc 0xC0000409,
+    EMPTY output under capture; run with `-s` to see "QPixmap: Must
+    construct a QGuiApplication before a QPixmap"). It looks like a
+    native crash, never like a failing test.
 - 2026-11-09 full-codebase review (8 reviewers over the churn since
   3c9d492: 134 commits, 181 files, +31k/−7k lines). Findings + fix status
   live in REVIEW-2026-11-09.md (tracked). All 4 HIGH + 11 MED + Tier 3
