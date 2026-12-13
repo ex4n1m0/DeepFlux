@@ -302,7 +302,19 @@
   filename on a version bump and re-run it, never hand-edit the outputs.
 - Website deploy: `website/` is a Vercel-linked project (`deep-flux`,
   aliased to deepflux.space; root index.html redirects to /deepflux/).
-  WINDOWS + LINUX (dual-platform since 5.5, 2026-10-11): both pages (EN +
+  **LINUX IS RETIRED — owner decision 2026-12-13: "let's remove the linux
+  version from everywhere, and stop this release forever".** The pages
+  offer Windows and Android only (hero buttons + install tabs), the Linux
+  AppImage and `latest-linux.json` are gone from the deploy dir (so from
+  production), and `api/download.js` no longer accepts the pattern. Never
+  re-add them, dispatch `linux-build.yml` or "finish Linux 10.0" without a
+  NEW owner decision. The Linux code, spec and workflow stay in the repo,
+  exactly as the macOS ones do (same precedent as the 2026-09-24 macOS
+  removal). Check the pages before a deploy with
+  `python _gate99/check_site_100.py local .` and after it with `live .`
+  (`head .` is the checker's own teeth check).
+  HISTORY — the site as it stood until then: WINDOWS + LINUX
+  (dual-platform since 5.5, 2026-10-11): both pages (EN +
   /deepflux/zh/) carry the Windows setup exe AND the Linux AppImage with
   install tabs (win/linux) + per-panel sha256s; macOS stays REMOVED
   (2026-09-24 owner decision) — do NOT re-add the macOS button or re-host
@@ -457,6 +469,16 @@
   split a-c/d-z invocation PLUS `python packaging/verify_boot.py`.
 
 ## Linux build (CI-only; FULL FEATURE since the 2026-10-11 port)
+- **RETIRED 2026-12-13 — owner decision ("let's remove the linux version
+  from everywhere, and stop this release forever").** No Linux build is
+  published, offered or updated any more; the last public one was Linux 9.8.
+  Everything below is kept as history, like the macOS notes: do NOT dispatch
+  `linux-build.yml`, do NOT offer to "finish Linux", and do not re-add Linux
+  to the site without a NEW owner decision. The platform code
+  (`_PLAY_TAB_SUPPORTED`, the POSIX paths, `app_linux.spec`, the Linux branch
+  of the updater, `tests/test_linux_port.py`) was deliberately LEFT IN PLACE:
+  removing it is a separate owner call, and it would only reach users with
+  the next Windows release anyway.
 - The Linux build is now a FULL build (owner decision 2026-10-11, reversing
   the 2026-09-18 scope cut): Browser, Agent, Torrents & Downloads, Room,
   Commander AND the Play tab. `_PLAY_TAB_SUPPORTED =
@@ -635,18 +657,18 @@
     a ticket form opens (Billing and payments -> General billing and
     payments). Window: last run 2026-12-08 03:43 UTC, first refusal
     2026-12-12 about 14:00 UTC; no GitHub status incident about Actions or
-    billing in between. OWNER DECISION the same day: "let's wait one day"
-    — no ticket was sent and nothing else was changed (the
-    budget stays at $1.00). The first thing to do on 2026-12-14 is the
-    dispatch below; if it still answers 422 then, the Support ticket is
-    the remaining path, and it is the owner's to send.
-    TO FINISH, once Actions works: `python -I _gate99/dispatch_linux.py
-    svp-out-of-process <sha>`, download with `_gate98/linux/
-    fetch_staging_asset.py`, then `python _gate99/release_100.py .
-    <appimage> --linux-only [--apply]`, deploy, `verify_release_100.py`
-    (it handles both modes), delete the draft `linux-staging` release,
-    commit pages + feed + this bullet. The Linux notes text is already in
-    `release_100.py` (`LINUX_NOTES`: everything since Linux 9.8).
+    billing in between. OWNER DECISIONS the same day, in order: "let's wait
+    one day" (no ticket was sent, nothing else was changed, the Actions
+    budget stays at $1.00), then the final one — "let's remove the
+    linux version from everywhere, and stop this release forever". Linux
+    10.0 is therefore NEVER to be released, and Linux left the site the
+    same evening (the rule is in the website paragraph under
+    Build/package). The finish steps that stood here are history; their
+    scripts remain in the scratch `_gate99/` folder. The removed AppImage
+    (744,442,360 bytes, sha256 `fbfb8d78…78be2` — what
+    `latest-linux.json` carried) is kept OUTSIDE the deploy dir at
+    `C:\Users\igorc\Documents\DeepFlux-backup\DeepFlux-9.8-Linux-x86_64.AppImage`
+    (checksum verified) in case a future owner decision brings Linux back.
   * Rollback: the 9.9 installer (hash verified against the feed by the
     release script) is in `%LOCALAPPDATA%\Temp\df_release_backup\` — temp,
     so copy it somewhere lasting first.
@@ -711,8 +733,11 @@
   * LINUX STAYS 9.8 (site panel and `latest-linux.json`): the dispatch
     answered HTTP 422 "Actions has been disabled for this user." The
     repository's own permissions read enabled/all → it is the ACCOUNT
-    (last good run 2026-12-08); only the owner can lift it. TO FINISH,
-    once Actions works: `python -I _gate99/dispatch_linux.py
+    (last good run 2026-12-08); only GitHub can lift it. RETIRED: Linux
+    left the site for good on 2026-12-13 (owner decision — see the
+    10.0 bullet and the website paragraph); the steps below are HISTORY,
+    never run them. Formerly TO FINISH, once Actions works:
+    `python -I _gate99/dispatch_linux.py`
     svp-out-of-process <sha>` (the `upload_release` input is typed
     BOOLEAN — send true), download with `_gate98/linux/
     fetch_staging_asset.py`, then `python _gate99/release_99.py .

@@ -1,8 +1,0 @@
-{
-  "version": "9.8",
-  "file": "DeepFlux-9.8-Linux-x86_64.AppImage",
-  "size": 744442360,
-  "sha256": "fbfb8d78e7bdff605a03d908e692a242300863dffde1fb6fed142b2a44f78be2",
-  "released": "2026-12-08",
-  "notes": "DeepFlux 9.8 for Linux now bundles FFmpeg - works on SteamOS 3.6+ (Steam Deck) and other immutable distros with no package manager. Same app as Windows 9.8: uncensored DeepSeek agent with reasoning effort, video tools, saved tasks, background music, one-time logo intro, System Health tab, IPTV improvements, and the in-app yt-dlp updater."
-}
