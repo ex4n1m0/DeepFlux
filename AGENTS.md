@@ -613,7 +613,33 @@
     `verify_release_100.py`.
   * LINUX STAYS 9.8 (site panel and `latest-linux.json`): the dispatch
     answered HTTP 422 "Actions has been disabled for this user." AGAIN —
-    the same account-level state as on 12-12; only the owner can lift it.
+    the same account-level state as on 12-12; only GitHub can lift it.
+    TRIED on 12-13 (owner: "explore the settings to try to fix it", then
+    "do it"): the account's Actions BUDGET
+    (github.com/settings/billing/budgets) stood at $0.00 / "Usage
+    blocked" with "Stop usage when budget limit is reached" ticked. It is
+    now $1.00 with the stop still ticked (a hard cap stays; the other four
+    budgets were not touched) and its row reads "$0.00 / $1.00 spent" with
+    no block — but six dispatches over the next fifteen minutes
+    still answered 422, and the workflow page still said "GitHub Actions
+    is currently disabled for your account." The budget was NOT the
+    cause: GitHub's own doc says the account "may be in a separate
+    GitHub-controlled disabled state, and changing these settings won't
+    restore access", and asks for a Support review. Billing is in order
+    (usage page: the public repo's Actions minutes and storage are
+    metered but billed $0). The appeal form (support.github.com/contact/
+    reinstatement) sends this account to the ORDINARY contact flow —
+    categories Copilot / Codespaces / Repositories / Education / GitHub
+    Learn / Sign-in issues / Billing and payments — and the
+    account shows Standard support (it carries the paid Copilot plan), so
+    a ticket form opens (Billing and payments -> General billing and
+    payments). Window: last run 2026-12-08 03:43 UTC, first refusal
+    2026-12-12 about 14:00 UTC; no GitHub status incident about Actions or
+    billing in between. OWNER DECISION the same day: "let's wait one day"
+    — no ticket was sent and nothing else was changed (the
+    budget stays at $1.00). The first thing to do on 2026-12-14 is the
+    dispatch below; if it still answers 422 then, the Support ticket is
+    the remaining path, and it is the owner's to send.
     TO FINISH, once Actions works: `python -I _gate99/dispatch_linux.py
     svp-out-of-process <sha>`, download with `_gate98/linux/
     fetch_staging_asset.py`, then `python _gate99/release_100.py .
