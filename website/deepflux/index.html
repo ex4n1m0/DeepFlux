@@ -749,6 +749,18 @@
     color: var(--ghost);
     text-align: center;
   }
+  /* "Listed on Worth a Tap" badge (228x56) - too wide for the 44px icon
+     tiles, so it sits in its own row under them. The image is a local copy
+     of worthatap.com's badge: the page loads nothing from third parties. */
+  footer.social a.listed {
+    display: block;
+    width: 228px;
+    max-width: 100%;
+    transition: transform 0.22s ease;
+  }
+  footer.social a.listed:hover,
+  footer.social a.listed:focus-visible { transform: translateY(-3px); }
+  footer.social a.listed img { height: auto; aspect-ratio: 228 / 56; }
 
   @media (max-width: 960px) {
     .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1074,6 +1086,7 @@
         <img src="BuyMeCoffee.png" alt="Buy me a coffee">
       </a>
     </div>
+    <a class="listed" href="https://worthatap.com/apps/deepflux" target="_blank" rel="noopener"><img src="listed-worthatap.svg" alt="Listed on Worth a Tap" width="228" height="56"></a>
     <p class="fineprint">&copy; 2026 DeepFlux &middot; deepflux.space &middot; <a href="privacy.html" style="color:inherit">Privacy policy</a></p>
   </footer>
 

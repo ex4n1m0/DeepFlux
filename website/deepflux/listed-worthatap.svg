@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="228" height="56" viewBox="0 0 228 56" role="img" aria-labelledby="title">
+  <title id="title">Listed on Worth a Tap</title>
+  <rect x="0.5" y="0.5" width="227" height="55" rx="11.5" fill="#211e2c" stroke="#716989"/>
+  <rect x="8" y="8" width="40" height="40" rx="10" fill="#5544cc"/>
+  <path d="m14 18 5 20 9-15 9 15 5-20" fill="none" stroke="#f7f4ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="39" cy="16" r="3" fill="#d9f078"/>
+  <text x="60" y="22" fill="#cfc9dd" font-family="Arial,sans-serif" font-size="11" font-weight="700">LISTED ON</text>
+  <text x="60" y="41" fill="#ffffff" font-family="Arial,sans-serif" font-size="17" font-weight="700">Worth a Tap</text>
+  <path d="M208 32V22m0 0h-10m10 0-13 13" fill="none" stroke="#d9f078" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
