@@ -53,6 +53,7 @@ files can go back to Vercel unchanged.
 | `README.md` | This file. |
 | `vm-deepflux-install.sh` | Steps 1–5 of "First install" in one go, with no prompt. The two secrets are made on the VM and never printed; a re-run keeps them. |
 | `vm-deepflux-loopback-check.sh` | The runner's contract, read on the VM against `127.0.0.1:8787`: the four functions, what is not served, a body too large, a body that never finishes. Leaves Redis as it found it. |
+| `upstash-counters-2026-12-28.txt` | What the old Upstash store held when it was deleted: every per-file download count and the lifetime total (556). A record only; nothing reads it. |
 
 ## Where the site lives (since 2026-12-27, 15:47 UTC)
 
@@ -215,6 +216,9 @@ validated on the machine this was written on".
 **The lifetime counter `df:dl:total` starts at zero** on the VM. Upstash still
 holds the old number, and nothing copies it automatically. To carry it over,
 read `df:dl:total` in the Upstash console and set it here before the switch.
+(It was done, with 553: see "Open items for the owner". The old store no
+longer exists — deleted on 2026-12-28, the day after the switch — and what
+it held at the end is kept in `upstash-counters-2026-12-28.txt` here.)
 
 The Redis password must not land in the shell history, so it is typed into a
 file that only root can read, with an editor (not with `echo`), and the file
@@ -359,7 +363,10 @@ The log says `redis: ready` once the connection to Redis is up, and
   "Where the site lives".
 - **The lifetime counter was carried over by hand** at the switch (553, on
   2026-12-27 at about 15:49 UTC). Downloads counted on the old platform in
-  the minutes around it are not in the number.
+  the minutes around it are not in the number. The old store read 556 just
+  before it was deleted the next day (its last command had come forty
+  minutes before the switch); its per-file counts, which were not carried
+  (only the total is shown), are in `upstash-counters-2026-12-28.txt`.
 - **`hide api` in Caddy** also hides any site file or folder whose name starts
   with "api". There is none today; keep it that way.
 
@@ -501,8 +508,18 @@ switch (the apex A `rec_69c1b1694a753a80e46fa8b1` and the www A
 `rec_ab4920dd121b8f2af1a6fda5`) and the platform's own default records for
 the apex answer again. `dl.deepflux.space` can stay: it is the project's
 own domain. The data does not follow: clicks counted on the VM stay in the
-VM's Redis and Upstash still has the number from the day of the switch.
-Either accept the gap or set `df:dl:total` in Upstash by hand first.
+VM's Redis.
+
+**The old Upstash store is gone** (`upstash-kv-cyan-flask`, the Free plan;
+deleted 2026-12-28, its variables taken off the Vercel project). The
+functions answer "not configured" and count nothing until a Redis store
+exists for the project again: create one from Vercel's Marketplace and
+connect it to `deep-flux`, which sets the `KV_REST_API_*` pair the functions
+accept. A new store is empty, so set `df:dl:total` to the VM's current
+number first (on the VM, as root: `redis-cli -p 6381 GET df:dl:total`, with
+the instance's password; and subtract the downloads of the checks you run
+afterwards), or accept the gap. What the old store held is in
+`upstash-counters-2026-12-28.txt`, for the per-file counts.
 
 To retire the VM side: remove the two blocks from Caddy with the tool and
 reload, then `sudo systemctl disable --now deepflux-api
@@ -528,7 +545,10 @@ redis-server@deepflux`.
   the `Server` header back.
 - **The checks' own downloads are in the public number.** Every counted
   download of a check is a download. At the switch the counter read 561 =
-  553 carried over + 8 of the checks; it was set back to 553 by hand.
+  553 carried over + 8 of the checks; it was set back to 553 by hand. The
+  next day a check of the whole chain (302 → 302 → 206) added one more; it
+  was taken out with `DECRBY df:dl:total 1` and the same on the file's own
+  key, with the password read from the runner's env file, never printed.
 - **The runner's Redis is named `DEEPFLUX_REDIS_URL`**, not `REDIS_URL`. A
   script that looks for the other name finds nothing.
 - **Pipelines are not all strings.** The functions send scores, timestamps and

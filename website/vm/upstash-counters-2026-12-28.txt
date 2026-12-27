@@ -1,0 +1,107 @@
+DeepFlux download counters as they stood in the old Upstash store (upstash-kv-cyan-flask)
+Read on 2026-12-28 (about 01:55 local, 2026-12-27 17:55 UTC) through the store's own console,
+before the store was deleted. One line per key: key <TAB> value.
+
+The store received its last command at 23:06 local on 2026-12-27 (15:06 UTC), forty minutes
+before deepflux.space moved to the VM; everything counted since is on the VM.
+
+The lifetime total here is 556. The VM's counter was started at 553 on the evening of
+2026-12-27: the difference of three fell between that reading and the switch (the release's
+own checks ran against the old site in that time). The per-file counts below sum to 556
+exactly. Only the total is shown on the site.
+
+df:dl:DeepFlux-1.2.0-Android.apk	3
+df:dl:DeepFlux-1.3.0-Android.apk	2
+df:dl:DeepFlux-1.4.10-Android.apk	1
+df:dl:DeepFlux-1.4.11-Android.apk	8
+df:dl:DeepFlux-1.4.12-Android.apk	14
+df:dl:DeepFlux-1.4.13-Android.apk	10
+df:dl:DeepFlux-1.4.14-Android.apk	6
+df:dl:DeepFlux-1.4.15-Android.apk	4
+df:dl:DeepFlux-1.4.16-Android.apk	44
+df:dl:DeepFlux-1.4.2-Android.apk	4
+df:dl:DeepFlux-1.4.3-Android.apk	3
+df:dl:DeepFlux-1.4.8-Android.apk	1
+df:dl:DeepFlux-1.4.9-Android.apk	1
+df:dl:DeepFlux-4.7-Linux-x86_64.AppImage	3
+df:dl:DeepFlux-4.7-macOS-arm64.dmg	6
+df:dl:DeepFlux-5.5-Linux-x86_64.AppImage	9
+df:dl:DeepFlux-5.9-Linux-x86_64.AppImage	1
+df:dl:DeepFlux-6.1-Linux-x86_64.AppImage	1
+df:dl:DeepFlux-6.4.2-Linux-x86_64.AppImage	4
+df:dl:DeepFlux-6.4.3-Linux-x86_64.AppImage	8
+df:dl:DeepFlux-6.5-Linux-x86_64.AppImage	6
+df:dl:DeepFlux-6.6-Linux-x86_64.AppImage	2
+df:dl:DeepFlux-6.7-Linux-x86_64.AppImage	6
+df:dl:DeepFlux-6.9-Linux-x86_64.AppImage	1
+df:dl:DeepFlux-7.1-Linux-x86_64.AppImage	1
+df:dl:DeepFlux-7.2-Linux-x86_64.AppImage	2
+df:dl:DeepFlux-7.5-Linux-x86_64.AppImage	4
+df:dl:DeepFlux-7.6-Linux-x86_64.AppImage	8
+df:dl:DeepFlux-7.7-Linux-x86_64.AppImage	1
+df:dl:DeepFlux-7.8-Linux-x86_64.AppImage	51
+df:dl:DeepFlux-9.8-Linux-x86_64.AppImage	12
+df:dl:DeepFlux10.0Setup.exe	34
+df:dl:DeepFlux3.8Setup.exe	18
+df:dl:DeepFlux3.9Setup.exe	4
+df:dl:DeepFlux4.0Setup.exe	8
+df:dl:DeepFlux4.1Setup.exe	5
+df:dl:DeepFlux4.2Setup.exe	1
+df:dl:DeepFlux4.3Setup.exe	1
+df:dl:DeepFlux4.4Setup.exe	5
+df:dl:DeepFlux4.5Setup.exe	5
+df:dl:DeepFlux4.6Setup.exe	6
+df:dl:DeepFlux4.7Setup.exe	5
+df:dl:DeepFlux4.8Setup.exe	1
+df:dl:DeepFlux4.9.1Setup.exe	2
+df:dl:DeepFlux4.9Setup.exe	2
+df:dl:DeepFlux5.0Setup.exe	5
+df:dl:DeepFlux5.1Setup.exe	11
+df:dl:DeepFlux5.2Setup.exe	15
+df:dl:DeepFlux5.3Setup.exe	3
+df:dl:DeepFlux5.4.1Setup.exe	16
+df:dl:DeepFlux5.4.2Setup.exe	7
+df:dl:DeepFlux5.4Setup.exe	2
+df:dl:DeepFlux5.5Setup.exe	6
+df:dl:DeepFlux5.6Setup.exe	1
+df:dl:DeepFlux5.7Setup.exe	1
+df:dl:DeepFlux6.0.1Setup.exe	1
+df:dl:DeepFlux6.1.1Setup.exe	1
+df:dl:DeepFlux6.1Setup.exe	1
+df:dl:DeepFlux6.4.2Setup.exe	9
+df:dl:DeepFlux6.4.3Setup.exe	9
+df:dl:DeepFlux6.4Setup.exe	1
+df:dl:DeepFlux6.5Setup.exe	6
+df:dl:DeepFlux6.6Setup.exe	2
+df:dl:DeepFlux6.7Setup.exe	6
+df:dl:DeepFlux6.8Setup.exe	4
+df:dl:DeepFlux6.9Setup.exe	1
+df:dl:DeepFlux7.1Setup.exe	1
+df:dl:DeepFlux7.2Setup.exe	2
+df:dl:DeepFlux7.3Setup.exe	1
+df:dl:DeepFlux7.4Setup.exe	1
+df:dl:DeepFlux7.5Setup.exe	1
+df:dl:DeepFlux7.6.1Setup.exe	4
+df:dl:DeepFlux7.6Setup.exe	8
+df:dl:DeepFlux7.7Setup.exe	5
+df:dl:DeepFlux7.8Setup.exe	10
+df:dl:DeepFlux7.9Setup.exe	3
+df:dl:DeepFlux8.0Setup.exe	1
+df:dl:DeepFlux8.1Setup.exe	1
+df:dl:DeepFlux8.2Setup.exe	1
+df:dl:DeepFlux8.3Setup.exe	1
+df:dl:DeepFlux8.4Setup.exe	3
+df:dl:DeepFlux8.6Setup.exe	4
+df:dl:DeepFlux8.7Setup.exe	3
+df:dl:DeepFlux8.8Setup.exe	2
+df:dl:DeepFlux8.9Setup.exe	1
+df:dl:DeepFlux9.0Setup.exe	2
+df:dl:DeepFlux9.1Setup.exe	1
+df:dl:DeepFlux9.2Setup.exe	4
+df:dl:DeepFlux9.3Setup.exe	2
+df:dl:DeepFlux9.4Setup.exe	2
+df:dl:DeepFlux9.6Setup.exe	1
+df:dl:DeepFlux9.7Setup.exe	3
+df:dl:DeepFlux9.8Setup.exe	49
+df:dl:DeepFlux9.9Setup.exe	7
+df:dl:total	556
