@@ -3,3 +3,8 @@
 # .mimosa = local agent-tooling session state (review ledgers, source
 # baselines, per-file diffs of api/*.js). Must never reach the edge.
 .mimosa
+# vm = the site-on-the-VM kit (its README, the Caddy block, the API runner and
+# its tests). Since 2026-12-27 the pages are served from the owner's VM and
+# only the installers come from this deployment (dl.deepflux.space); the kit
+# is internal and must not be published as static files (website/vm/README.md).
+vm

@@ -327,8 +327,49 @@
   icons, website webp) is generated from the root `DeepFlux<version>.png` by
   `python packaging/gen_logo_assets.py` — update that script's source
   filename on a version bump and re-run it, never hand-edit the outputs.
-- Website deploy: `website/` is a Vercel-linked project (`deep-flux`,
-  aliased to deepflux.space; root index.html redirects to /deepflux/).
+- Website deploy — **SINCE 2026-12-27 THE SITE IS SERVED FROM THE OWNER'S
+  GOOGLE VM, AND A RELEASE PUBLISHES TO TWO PLACES. Read this before any
+  deploy.** The authority for the site itself is `website/vm/README.md`
+  (layout, release table, checks, traps — the kit of the owner's other
+  session, "DeepMulti"). The pages, the feeds and the four API functions
+  with their counters come from the VM (`msp-relay`, 136.67.243.194;
+  Caddy; static root `/opt/sites/deepflux/`, which mirrors `website/`:
+  `/deepflux/index.html` is `website/deepflux/index.html`). The
+  installers (`.exe`, `.apk`) are served by Vercel's EDGE as
+  `dl.deepflux.space` — the `deep-flux` project's production deployment —
+  because the VM's plan includes 1 GB of traffic a month; the site block
+  sends `/deepflux/*.exe` and `*.apk` there. So a Windows release is:
+  a. `_gate99/release_101.py <repo>` — dry run, then `--apply`: the
+     installer into `website/deepflux/`, the old one out, both pages and
+     `latest.json` rewritten with computed numbers. It refuses without a
+     verified backup of the replaced installer (kept in
+     `%USERPROFILE%\Documents\DeepFlux-backup\` — a lasting place; the
+     Temp folder of the earlier releases had been cleaned).
+  b. `vercel --prod --yes --scope timedivision` from `website/` — publishes
+     the installer to the edge (about a minute). `vm` MUST be in
+     `.vercelignore` (it is since 10.1). The CLI prints "Aliased
+     https://deepflux.space", but the deploy does NOT move the apex: read
+     back right after it that `deepflux.space` still resolves to the VM
+     and answers `Server: Caddy` (the project still carries that name).
+  c. AT ONCE: `_gate99/vm_sync_site_101.py <repo> <recorded-vm-hashes.txt>
+     --apply` — the changed pages and the feed to the VM (`root:root
+     0644`, every hash read back; it stops unless the VM is still in a
+     state recorded before the release; the replaced files stay on the VM
+     in `/root/df-site-backup-<date>/`). Between b and c the old pages
+     point at an installer the edge no longer has.
+  d. `_gate99/verify_release_101.py <repo>` — 38 checks from outside (the
+     apex pinned with `--resolve`, the feed through `parse_feed`, the
+     download 302 → 302 → edge 200/206, both pages equal to the repo's,
+     the whole installer downloaded back). Each run's one `/api/download`
+     GET is a counted download in the public number.
+  The site's DNS is at Vercel (the domain is registered there):
+  `deepflux.space` is an A record to the VM, `dl` a CNAME to
+  `cname.vercel-dns.com`. `gcloud` is a `.cmd` shim — a Python
+  `subprocess` needs `shutil.which("gcloud")`. THE REST OF THIS PARAGRAPH
+  DESCRIBES THE RITUAL UNTIL 2026-12-27 (a `vercel --prod` no longer
+  changes what visitors see): `website/` is a Vercel-linked project
+  (`deep-flux`, aliased to deepflux.space; root index.html redirects to
+  /deepflux/).
   **LINUX IS RETIRED — owner decision 2026-12-13: "let's remove the linux
   version from everywhere, and stop this release forever".** The pages
   offer Windows and Android only (hero buttons + install tabs), the Linux
@@ -622,6 +663,64 @@
   old file → `vercel --prod --yes --scope timedivision`, and now ALSO
   write `latest-linux.json` (version/file/size/sha256 of the deployed
   AppImage) for the auto-updater.
+- WINDOWS RELEASE 10.1 (2026-12-28; owner: "bump the version and run
+  locally for me to test", then after the test "ok this can be deployed,
+  look into the other session DeepMulti to clarify where to deploy to"):
+  the IPTV upgrade in seven phases — the rules are the "IPTV UPGRADE,
+  SEVEN PHASES" bullet under Conventions. Code: `0a36b34` (product,
+  tests, version files, notes) on `android-1.4.13`; the site files went up
+  in the release commit after it, and `svp-out-of-process` was then
+  fast-forwarded to the same tip (it had been three commits of the other
+  session behind).
+  * GATE: the thirteen chunks under a redirected home — 2,132 passed / 2
+    skipped / 0 failed; `verify_boot` BOOT OK. tests/test_iptv.py (584)
+    COMPLETED in 7 of 10 runs that night; the other 3 died at its
+    documented mpv crash point (~test 306, `0xe24c4a02` — the same the
+    file showed after the version bump, 1 of 4); every completed run
+    584/584. The `g` and `m` chunks pass and are reaped after their
+    verdicts (the scratch launcher does not reap by itself).
+  * BREAKAGES: 191 in 18 lists, every one caught on the final code — the
+    settings pages' list (21) after the last fix, the other 17 (170) run
+    once more on the committed code (601 s; nothing is edited, built or
+    committed while a list runs).
+  * BUILD: the 10.0 toolchain (PyInstaller 6.22.3, hooks 2026.10, PySide
+    6.12.0). The bundle is 10.0's third-party set exactly: the same 5,320
+    files (the launcher included), only DeepFlux.exe resized (26,959,241
+    → 27,181,178; `_gate99/tree_101.txt` against `tree_100b.txt`). All
+    eight new `iptv.*` modules are in the frozen PYZ (`_gate98/linux/
+    pyz_ls.py <exe> <out>`). Jackett pin v0.25.143 → v0.25.295 (both
+    asset digests equal GitHub's).
+  * PACKAGED CHECKS (11, scratch profile): `--help`; `--cli` with stdin
+    closed; `--ytdlp-selfcheck` (ok, 2026.12.06, 1,754 extractors; its
+    side file removed again); the mini window "DeepFlux Mini 10.1"; the
+    full app "DeepFlux 10.1 - AI Deep Search"; no process left. Never ran
+    the installer on this machine.
+  * ISCC: `DeepFlux10.1Setup.exe` 524,641,029 bytes, sha256
+    `82929bbbf19b32563c2bf148f74be62bcfdbf0a6dd788e79f8ba7ac3cfaa4fd3`
+    (page line "524.6 MB").
+  * SITE — THE FIRST RELEASE PUBLISHED TO TWO PLACES, by the four steps
+    in the "Website deploy" paragraph above. The VM was in the repo's
+    state before it (all 21 site files hash for hash), and after it the
+    three changed files equal the repo's and the other 18 are unchanged.
+    Live checks: 38 of 38. (A first run said 35 of 38 — three faults of
+    the CHECKER, none of the site: it lower-cased the headers and not the
+    expected file name, which has capitals; and the edge answers a
+    function's source path with 400 "bad file" where the VM answers 404.)
+    Two of the runs' downloads are in the public counter.
+  * Rollback: the 10.0 installer (hash verified against the feed) is in
+    `%USERPROFILE%\Documents\DeepFlux-backup\`; the pages and the feed
+    that were live are on the VM in `/root/df-site-backup-2026-12-28/`
+    and in git. The 10.0 edge deployment still exists on Vercel as a
+    past production deployment (`deep-flux-bh13xe1y4-timedivision`).
+  * LESSONS of the release (do not re-derive): a lifetime question about
+    a dialog is answered with the REAL `exec()` on the real window — a
+    patched `exec` hid the whole effect (two probes said "alive"). A
+    comparison "with the pre-fix file" compared nothing when the copy
+    failed (the path was wrong): check that a swap happened before
+    trusting the runs. A test file that reads well can hide a checker
+    fault: read each FAIL against the raw answer before believing it.
+    The other session commits in this working tree while a release runs
+    (it did, at 02:18) — stage by explicit path, never `git add -A`.
 - WINDOWS RELEASE 10.0 (2026-12-13; owner: "ok continue and deploy version
   10.0 with these fixes", then "ok once complete do the full release"): the
   hotfix for every post-9.9 review — the rules are the "THE 10.0 HOTFIX"
@@ -911,8 +1010,9 @@
 - IPTV UPGRADE, SEVEN PHASES (2026-12-27; owner: "ok great, do all 7" on a
   plan inspired by dreed47/iptv-manager — a reference for ideas only; the
   ffmpeg restream engine, OpenVPN, MQTT and Docker were NOT ported). Built
-  UNCOMMITTED on branch android-1.4.13 for the owner's local test:
-  commit/release only on their word. What exists now, and the rules that
+  for the owner's local test and RELEASED as Windows 10.1 on 2026-12-28
+  (code `0a36b34`; the "WINDOWS RELEASE 10.1" bullet is at the end of the
+  Linux build section). What exists now, and the rules that
   keep it honest (the module docstrings carry the details):
   * PER-SOURCE SWITCHES (Phase 0): "Auto-refresh: N min" and "Auto-try next
     source on dead stream" are wired — both used to do nothing.
