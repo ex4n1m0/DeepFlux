@@ -68,7 +68,8 @@ def parse_xmltv(
     With ``with_channels=True`` returns ``(programs, channels)`` where
     channels is ``[(channel_id, display_name)]`` from the guide's own
     ``<channel>`` directory — the surface for name-based tvg-id fallback
-    matching.
+    matching. A channel with several ``<display-name>``s appears once per
+    name, its first (primary) name first.
 
     Two real-world provider faults are tolerated (verified against
     epg.mybunny.tv, 2026-08):
@@ -126,9 +127,15 @@ def _parse_stream(
                 break
             if elem.tag == "channel" and channels is not None:
                 cid = elem.get("id", "")
-                dn = elem.find("display-name")
                 if cid:
-                    channels.append((cid, (dn.text or "") if dn is not None else ""))
+                    # A channel may list several <display-name>s: its first is
+                    # the primary name and comes first, the others after it.
+                    names = [(dn.text or "").strip() for dn in elem.findall("display-name")]
+                    names = [n for n in names if n]
+                    if names:
+                        channels.extend((cid, n) for n in names)
+                    else:
+                        channels.append((cid, ""))
                 elem.clear()
                 continue
             if elem.tag != "programme":

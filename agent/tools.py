@@ -72,6 +72,8 @@ READ_ONLY_TOOL_NAMES = frozenset({
     "iptv_list_sources", "list_api_keys", "list_settings", "list_torrent_sources",
     "commander_state", "scan_video_page", "list_page_videos",
     "system_health",  # local hardware readings — read-only, on demand
+    "iptv_check_streams",  # bounded probes of the user's OWN configured streams
+    "iptv_epg_match",  # reads the guide's channel directory + how a channel is matched
 })
 
 CONFIRMATION_TOOL_NAMES = frozenset({
@@ -85,6 +87,7 @@ CONFIRMATION_TOOL_NAMES = frozenset({
     # App setup (user decision 2026-09-12: the agent may set up anything the
     # user could type into a dialog — secrets stay write-only).
     "iptv_add_source", "iptv_update_source", "iptv_remove_source",
+    "iptv_set_epg_match",  # changes what schedule a channel shows (a user override)
     "set_api_key", "set_settings",
     "add_torrent_source", "remove_torrent_source",
     # Shell/execution (user decision 2026-09-14: the agent may download and
@@ -120,6 +123,9 @@ UNTRUSTED_RESULT_TOOLS = frozenset({
     "browser_get_content", "browser_snapshot", "browser_wait",
     "run_shell",  # command output can echo arbitrary external text
     "commander_state",  # local filenames routinely originate from web downloads
+    "iptv_check_streams",  # channel names and account lines come from the provider
+    "iptv_list_sources",
+    "iptv_epg_match", "iptv_set_epg_match",  # channel names, and the guide's own (external XMLTV)
 })
 
 
@@ -189,6 +195,14 @@ _SETTINGS_DENY_PATHS = {
     # — the same reason the app updater is not an agent tool.
     ("download", "ytdlp_auto_update"),
     ("download", "control_api_port"),               # running server binding
+    # LAN sharing listens beyond this PC: the agent must never switch it on,
+    # move it, change who may use it, or touch its login — the settings page
+    # is the only way (a prompt injection must not open a port).
+    ("iptv", "share_enabled"), ("iptv", "share_port"),
+    ("iptv", "share_username"), ("iptv", "share_password"),
+    ("iptv", "share_max_streams"), ("iptv", "share_proxy_mode"),
+    ("iptv", "share_discovery"), ("iptv", "share_allowed_networks"),
+    # (and any later iptv field named share_* — see _is_denied_setting)
     ("updater", "last_check"),                      # internal probe bookkeeping
     ("updater", "skip_version"),                    # set via the update dialog
 }
@@ -210,6 +224,14 @@ _SETTING_ENUMS: Dict[Tuple[str, str], Tuple[str, ...]] = {
 }
 
 
+def _is_denied_setting(section: str, name: str) -> bool:
+    """Beyond the list above: every ``share_*`` field of the iptv section
+    belongs to the LAN sharing server — a field added later is denied from
+    its first day, without anyone remembering this list."""
+    return (section, name) in _SETTINGS_DENY_PATHS or (
+        section == "iptv" and name.startswith("share_"))
+
+
 def _is_secret_leaf(name: str) -> bool:
     lowered = (name or "").lower()
     return any(part in lowered for part in _SECRET_NAME_PARTS)
@@ -226,7 +248,7 @@ def _iter_setting_fields(config: DeeptorrentConfig):
             continue
         for field in dataclass_fields(section):
             path = (section_name, field.name)
-            if path in _SETTINGS_DENY_PATHS:
+            if _is_denied_setting(section_name, field.name):
                 continue
             value = getattr(section, field.name)
             if isinstance(value, (bool, int, float, str)):
@@ -1615,6 +1637,64 @@ class ToolRegistry:
                 ),
                 "handler": self._iptv_list_sources,
             },
+            "iptv_check_streams": {
+                "schema": self._tool_schema(
+                    name="iptv_check_streams",
+                    description="Check whether an IPTV source's streams still work: opens a sample of its "
+                                "live channels / movies for a moment each and reports what came back "
+                                "(ok, dead, blocked, access denied, not found, no data, server error, or "
+                                "connection limit). The verdicts are remembered and shown in the Play tab. "
+                                "Only streams of the user's own configured sources are contacted; at most "
+                                "50 entries per call.",
+                    properties={
+                        "source": {"type": "string", "description": "Source id or name (from iptv_list_sources); default: the active one.", "default": ""},
+                        "live": {"type": "integer", "description": "How many live channels to check (default 20).", "default": 20},
+                        "movies": {"type": "integer", "description": "How many movies to check (default 0).", "default": 0},
+                        "only_problems": {"type": "boolean", "description": "Re-check only the entries the last check found a problem with.", "default": False},
+                        "deep": {"type": "boolean", "description": "Also follow HLS playlists to their first segment (slower).", "default": False},
+                        "wait_seconds": {"type": "integer", "description": "How long to wait for answers (default 60, at most 120). The check goes on in the background after that.", "default": 60},
+                    },
+                    required=[],
+                ),
+                "handler": self._iptv_check_streams,
+            },
+            "iptv_epg_match": {
+                "schema": self._tool_schema(
+                    name="iptv_epg_match",
+                    description="Find out which guide (EPG) channel a live TV channel is matched to and how "
+                                "(chosen by the user, channel number, exact name, similar name), with what "
+                                "is on now — for a channel that shows no schedule or the wrong one. Lists "
+                                "guide channels that look like it; guide_search searches the guide's whole "
+                                "channel directory instead. Pass a listed id to iptv_set_epg_match. "
+                                "Names only: no stream URLs.",
+                    properties={
+                        "channel": {"type": "string", "description": "A live channel's name, or the start of it, in the loaded playlist.", "default": ""},
+                        "source": {"type": "string", "description": "Source id or name (from iptv_list_sources); default: the active one.", "default": ""},
+                        "guide_search": {"type": "string", "description": "Instead of a channel check: words that the guide channel's name must contain.", "default": ""},
+                        "limit": {"type": "integer", "description": "How many guide channels guide_search lists (default 20, at most 50).", "default": 20},
+                    },
+                    required=[],
+                ),
+                "handler": self._iptv_epg_match,
+            },
+            "iptv_set_epg_match": {
+                "schema": self._tool_schema(
+                    name="iptv_set_epg_match",
+                    description="Make a live TV channel show the schedule of a specific guide (EPG) channel — "
+                                "for a channel with no guide or the wrong one. Ask the user first. "
+                                "guide_channel is an id from iptv_epg_match; clear=true removes a mapping "
+                                "chosen earlier so the schedule is matched automatically again. The mapping "
+                                "is remembered (it survives refreshes).",
+                    properties={
+                        "channel": {"type": "string", "description": "The channel's full name in the playlist."},
+                        "guide_channel": {"type": "string", "description": "Guide channel id from iptv_epg_match.", "default": ""},
+                        "source": {"type": "string", "description": "Source id or name (from iptv_list_sources); default: the active one.", "default": ""},
+                        "clear": {"type": "boolean", "description": "Remove the mapping chosen for this channel instead.", "default": False},
+                    },
+                    required=["channel"],
+                ),
+                "handler": self._iptv_set_epg_match,
+            },
             "iptv_add_source": {
                 "schema": self._tool_schema(
                     name="iptv_add_source",
@@ -1635,6 +1715,8 @@ class ToolRegistry:
                         "referer": {"type": "string", "description": "Custom Referer header for playlist/stream requests.", "default": ""},
                         "enabled": {"type": "boolean", "description": "Whether the source loads (default true).", "default": True},
                         "auto_refresh_minutes": {"type": "integer", "description": "Auto-refresh interval in minutes; 0 = manual only.", "default": 0},
+                        "exclude_groups": {"type": "string", "description": "Groups to leave out of the Play tab (comma-separated; each is matched as part of the group name, * and ? are wildcards). Nothing is deleted — favorites stay visible.", "default": ""},
+                        "exclude_names": {"type": "string", "description": "Names to leave out of the Play tab, matched the same way as exclude_groups.", "default": ""},
                         "validate": {"type": "boolean", "description": "For m3u_url: fetch the first bytes and require #EXTM3U (default true).", "default": True},
                     },
                     required=["url"],
@@ -1658,6 +1740,8 @@ class ToolRegistry:
                         "referer": {"type": "string", "description": "Custom Referer header (omit to keep)."},
                         "auto_refresh_minutes": {"type": "integer", "description": "Auto-refresh interval in minutes; 0 = manual only (omit to keep)."},
                         "content_type": {"type": "string", "description": "'auto', 'live' or 'vod' — force the whole playlist's section (omit to keep)."},
+                        "exclude_groups": {"type": "string", "description": "Groups to leave out of the Play tab, comma-separated (each is matched as part of the group name; * and ? are wildcards). Nothing is deleted and favorites stay visible; an empty string hides none."},
+                        "exclude_names": {"type": "string", "description": "Names to leave out of the Play tab, matched like exclude_groups; an empty string hides none."},
                     },
                     required=["source"],
                 ),
@@ -4026,6 +4110,8 @@ class ToolRegistry:
                                 username=s.username, password=s.password,
                                 enabled=s.enabled, auto_refresh_minutes=s.auto_refresh_minutes,
                                 epg_url=getattr(s, "epg_url", ""),
+                                exclude_groups=getattr(s, "exclude_groups", "") or "",
+                                exclude_names=getattr(s, "exclude_names", "") or "",
                             )
                             for s in cfg.sources
                         ],
@@ -4115,7 +4201,10 @@ class ToolRegistry:
                     break  # exact match wins
         if match is None:
             return {"success": False, "error": f"No live channel matching '{channel}'."}
-        now_next = manager.epg_now_next(match.tvg_id) if match.tvg_id else {}
+        # Asked the way the Play tab asks (the tile's "Now" line): a guide
+        # channel chosen by hand wins, then the tvg-id, then the name.
+        now_next = manager.epg_now_next_for(
+            match.tvg_id, getattr(match, "display_name", "") or match.name, match)
         out: Dict[str, Any] = {"success": True, "channel": match.display_name, "tvg_id": match.tvg_id}
         out.update(now_next)
         if not any(now_next.values()):
@@ -4125,7 +4214,11 @@ class ToolRegistry:
     def _iptv_now_playing(self) -> Dict[str, Any]:
         if self._iptv_bridge is None:
             return {"success": False, "error": "Player status is only available in the GUI."}
-        status = self._iptv_bridge.status()
+        status = dict(self._iptv_bridge.status())
+        # The stream's address is the provider's — an Xtream one carries the
+        # password — and the agent has no use for it. A local file's path it may have.
+        if not os.path.isfile(str(status.get("url", "") or "")):
+            status["url"] = ""
         status["success"] = True
         return status
 
@@ -4222,8 +4315,11 @@ class ToolRegistry:
         manager = self._get_iptv_manager()
         item = None
         if item_id:
+            from iptv.models import SECTION_LIVE, SECTION_MOVIES, SECTION_SERIES
             playlist = manager.current_playlist()
-            pool = (playlist.channels + playlist.movies + playlist.series) if playlist else []
+            pool = [] if playlist is None else (
+                list(manager.items_for(SECTION_LIVE)) + list(manager.items_for(SECTION_MOVIES))
+                + list(manager.items_for(SECTION_SERIES)))      # what the Play tab lists, hidden entries not included
             item = next((i for i in pool if i.id == item_id), None)
             if item is None:
                 return {"success": False, "error": f"No playlist item with id '{item_id}'."}
@@ -4322,8 +4418,13 @@ class ToolRegistry:
             }
             if s.epg_url:
                 entry["epg_url"] = redact_source_credentials(s.epg_url)
+            # Hide patterns are a view rule: what they leave out is not in
+            # iptv_list / iptv_search — say so, or entries look missing.
+            if getattr(s, "exclude_groups", "") or getattr(s, "exclude_names", ""):
+                entry["exclude_groups"] = getattr(s, "exclude_groups", "") or ""
+                entry["exclude_names"] = getattr(s, "exclude_names", "") or ""
             sources.append(entry)
-        return {
+        out: Dict[str, Any] = {
             "success": True,
             "sources": sources,
             "count": len(sources),
@@ -4332,12 +4433,313 @@ class ToolRegistry:
                     else "No sources configured — add one with iptv_add_source "
                          "(web_search can find public playlist URLs).",
         }
+        # What the running Play tab knows about each source (no playlist is
+        # loaded for this — only with the GUI bridge, never lazily).
+        if self._iptv_bridge is not None:
+            from iptv import health
+
+            manager = self._iptv_bridge.manager
+            for entry, s in zip(sources, self.config.iptv.sources):
+                state = manager.stream_health_summary(s.id)
+                if state["checked"]:
+                    counts = state["counts"]
+                    entry["stream_check"] = {
+                        "checked": state["checked"],
+                        "ok": counts.get(health.OK, 0),
+                        "problems": sum(n for k, n in counts.items()
+                                        if k in health.PROBLEM_STATUSES),
+                    }
+                account = manager.account_status(s.id)
+                if account:
+                    entry["account"] = {
+                        "status": account.get("status", ""),
+                        "expires": health.account_expiry_text(account),
+                        "days_left": health.account_days_left(account),
+                    }
+                hidden = manager.hidden_count(s.id)
+                if hidden:
+                    entry["hidden_by_patterns"] = hidden
+        return out
+
+    # One agent call never checks more entries than this.
+    IPTV_CHECK_MAX = 50
+
+    def _iptv_check_streams(self, source: str = "", live: int = 20, movies: int = 0,
+                            only_problems: bool = False, deep: bool = False,
+                            wait_seconds: int = 60) -> Dict[str, Any]:
+        """Check a sample of one source's streams (iptv.health) and report.
+
+        The run goes on in the background when the wait ends first — the
+        answer says so, and ``only_problems`` picks the rest up later. What
+        is reported holds no stream URL (Xtream ones carry a password)."""
+        from iptv import health
+
+        manager = self._get_iptv_manager()
+        if source:
+            src, err = self._find_iptv_source(source)
+            if src is None:
+                raise ToolError(err)
+        else:
+            active = manager.active_source()
+            src = next((s for s in self.config.iptv.sources
+                        if active is not None and s.id == active.id), None)
+            if src is None:
+                return {"success": False,
+                        "error": "No IPTV source is loaded — add one with iptv_add_source."}
+        live_n = max(0, min(int(live or 0), self.IPTV_CHECK_MAX))
+        vod_n = max(0, min(int(movies or 0), self.IPTV_CHECK_MAX - live_n))
+        wait = max(1, min(int(wait_seconds or 60), 120))
+        done = threading.Event()
+        summary: Dict[str, Any] = {}
+        # The Play tab's Status column, tiles and "Hide dead" read the record
+        # again when answers land (the run has no view attached by itself).
+        bridge = self._iptv_bridge
+
+        def _on_done(state: Dict[str, Any]) -> None:
+            summary.update(state)
+            done.set()
+            if bridge is not None:
+                bridge.refresh_health()
+
+        # The agent's run never follows a link into the user's own network
+        # (it can be triggered by text the agent read, and its answers go
+        # back out through it), and it has a cooldown between runs.
+        started = manager.check_streams_async(
+            src.id, live_limit=live_n, vod_limit=vod_n, deep=bool(deep),
+            only_problems=bool(only_problems), on_done=_on_done,
+            allow_private=False, by_agent=True)
+        if not started and not summary:
+            blocked = manager.agent_check_blocked()
+            return {
+                "success": False, "source": {"id": src.id, "name": src.name},
+                "error": ("A check was run from here less than a minute ago — the answers on "
+                          "record are from that run; ask again in a minute." if blocked else
+                          "A check is already running — ask again in a minute."
+                          if manager.stream_check_running() else
+                          "This source has not loaded yet (it is switched off or still loading)."),
+            }
+        done.wait(wait)
+        if bridge is not None:
+            bridge.refresh_health()      # what landed so far — the rest follows in _on_done
+        state = manager.stream_health_summary(src.id)
+        counts = state["counts"]
+        names: Dict[str, str] = {}
+        for it in (self._channel_list(manager, src.id) + self._channel_list(manager, src.id, movies=True)):
+            names[getattr(it, "id", "")] = getattr(it, "name", "") or ""
+        problems = []
+        for item_id, row in manager.stream_health(src.id).items():
+            if row.get("status") not in health.PROBLEM_STATUSES:
+                continue
+            problems.append({"name": names.get(item_id, "")[:120], "id": item_id,
+                             "status": row.get("status"),
+                             "detail": row.get("detail", "")})
+        problems.sort(key=lambda p: (p["status"], p["name"]))
+        out: Dict[str, Any] = {
+            "success": True,
+            "source": {"id": src.id, "name": src.name},
+            "checked": state["checked"],
+            "ok": counts.get(health.OK, 0),
+            "problems_found": len(problems),
+            "still_running": not done.is_set(),
+            "problems": problems[:30],
+        }
+        account = manager.account_status(src.id)
+        if account:
+            out["account"] = {
+                "status": account.get("status", ""),
+                "expires": health.account_expiry_text(account),
+                "days_left": health.account_days_left(account),
+            }
+        if not done.is_set():
+            out["note"] = ("The check is still running — more answers arrive in the Play tab "
+                           "(Status column); call again with only_problems to see the rest.")
+        elif summary.get("unchecked"):
+            out["note"] = f"{summary['unchecked']} entries were not checked (cancelled)."
+        elif not state["checked"]:
+            out["note"] = "Nothing was checked — the source may be empty, or no problems are on record."
+        return out
+
+    # How a channel reached its guide channel (iptv.epg_match's methods).
+    _EPG_METHOD_TEXT = {
+        "manual": "chosen by the user", "id": "channel number", "exact": "name",
+        "prefix": "name (after a pack prefix)", "name": "similar name",
+    }
+    IPTV_EPG_CHANNEL_HITS = 8      # playlist channels one answer describes
+    IPTV_EPG_GUIDE_MAX = 50        # guide channels one answer lists at most
+
+    @staticmethod
+    def _channel_list(manager: Any, source_id: str, movies: bool = False) -> List[Any]:
+        """The live channels (or the films) the Play tab LISTS for a source:
+        what its hide patterns remove is not offered to the agent either."""
+        from iptv.models import SECTION_LIVE, SECTION_MOVIES
+        return list(manager.items_for(SECTION_MOVIES if movies else SECTION_LIVE, source_id=source_id))
+
+    def _iptv_playlist_for(self, source: str):
+        """(playlist, source config) for a tool's ``source`` argument — the
+        named source, else the active one."""
+        manager = self._get_iptv_manager()
+        if source:
+            src, err = self._find_iptv_source(source)
+            if src is None:
+                raise ToolError(err)
+        else:
+            active = manager.active_source()
+            src = next((s for s in self.config.iptv.sources
+                        if active is not None and s.id == active.id), None)
+            if src is None:
+                raise ToolError("No IPTV source is loaded — add one with iptv_add_source.")
+        pl = manager.playlist_for(src.id)
+        if pl is None:
+            raise ToolError(f"Source '{src.name}' has no loaded channel list yet "
+                            "(it is switched off or still loading).")
+        if not self._channel_list(manager, src.id):
+            raise ToolError(f"Source '{src.name}' has no live channel on show — every one may be "
+                            "removed by its hide patterns (Play → Settings → IPTV Playlist Sources).")
+        return pl, src
+
+    @staticmethod
+    def _channel_display_name(item: Any) -> str:
+        return str(getattr(item, "display_name", "") or getattr(item, "name", "") or "").strip()
+
+    def _epg_name_hits(self, channels: List[Any], query: str) -> list:
+        """Live channels named exactly ``query``, then those whose name
+        starts with it, then those containing it — at most a handful."""
+        q = query.strip().lower()
+        name_of = self._channel_display_name
+
+        def rank(item: Any) -> int:
+            n = name_of(item).lower()
+            return 0 if n == q else 1 if n.startswith(q) else 2
+
+        hits = [(rank(it), i, it) for i, it in enumerate(channels)
+                if q in name_of(it).lower()]
+        hits.sort(key=lambda t: (t[0], t[1]))
+        return [it for _r, _i, it in hits[:self.IPTV_EPG_CHANNEL_HITS]]
+
+    def _epg_match_entry(self, manager: Any, item: Any, suggestions: int = 0) -> Dict[str, Any]:
+        """How one channel finds its guide, and what is on now — names only."""
+        name = self._channel_display_name(item)
+        tvg_id = str(getattr(item, "tvg_id", "") or "")
+        how = manager.epg_match_method(item)
+        cid = manager.epg_channel_id(tvg_id, name, item)
+        entry: Dict[str, Any] = {
+            "channel": name[:120],
+            "matched_by": self._EPG_METHOD_TEXT.get(how, "none"),
+        }
+        if cid:
+            entry["guide_channel_id"] = str(cid)[:120]
+            entry["guide_channel"] = str(manager.epg_guide_name(cid))[:120]
+            entry["now"] = str(manager.epg_now_next_for(tvg_id, name, item).get("now") or "")[:120]
+        elif suggestions:
+            entry["suggestions"] = [
+                {"id": str(c)[:120], "name": str(n or "")[:120]}
+                for c, n in manager.epg_candidates(name, limit=suggestions)]
+        return entry
+
+    def _iptv_epg_match(self, channel: str = "", source: str = "", guide_search: str = "",
+                        limit: int = 20) -> Dict[str, Any]:
+        """Report how channel(s) find their guide, or search the guide's
+        channel directory (iptv.epg_match). The answer holds names and
+        ids only — never a stream URL (Xtream ones carry a password)."""
+        manager = self._get_iptv_manager()
+        words = (guide_search or "").strip()
+        if words:
+            cap = max(1, min(int(limit or 20), self.IPTV_EPG_GUIDE_MAX))
+            rows = manager.epg_guide_search(words[:100], limit=cap)
+            return {
+                "success": True,
+                "guide_channels": [{"id": str(cid)[:120], "name": str(name or "")[:120]}
+                                   for cid, name in rows],
+                "count": len(rows),
+            }
+        name = (channel or "").strip()
+        if not name:
+            raise ToolError("Give a channel name, or guide_search.")
+        pl, src = self._iptv_playlist_for(source)
+        hits = self._epg_name_hits(self._channel_list(manager, src.id), name)
+        out: Dict[str, Any] = {
+            "source": {"id": src.id, "name": src.name},
+            "channels": [self._epg_match_entry(manager, it, suggestions=5) for it in hits],
+            "count": len(hits),
+        }
+        if not hits:
+            out["error"] = f"No live channel has '{name[:80]}' in its name."
+        elif len(hits) == 1 and "suggestions" in out["channels"][0] and not out["channels"][0]["suggestions"]:
+            out["note"] = ("Nothing in the guide looks like this channel — search the guide "
+                           "with guide_search, or it may have no guide at all.")
+        return out
+
+    def _iptv_set_epg_match(self, channel: str, guide_channel: str = "", source: str = "",
+                            clear: bool = False) -> Dict[str, Any]:
+        """Point one live channel at a guide channel (or clear that choice).
+        The mapping lands on the channel the Play tab shows and is stored as
+        a user override (it survives refreshes and cache clears)."""
+        manager = self._get_iptv_manager()
+        name = (channel or "").strip()
+        if not name:
+            raise ToolError("channel is required")
+        pl, src = self._iptv_playlist_for(source)
+        # The FULL name, and only one channel may carry it: the write must
+        # never land on a channel the user did not mean.
+        hits = [it for it in self._channel_list(manager, src.id)
+                if self._channel_display_name(it).lower() == name.lower()]
+        if not hits:
+            raise ToolError(f"No live channel in '{src.name}' is named '{name[:80]}' — "
+                            "iptv_epg_match lists the names that fit.")
+        if len({getattr(it, "id", "") for it in hits}) > 1:
+            # Spelled the way the playlist spells it, whatever the caller sent.
+            shown = self._channel_display_name(hits[0])[:80]
+            raise ToolError(f"{len(hits)} channels in '{src.name}' are named '{shown}' — "
+                            "map the right one in Play → Settings → Guide Mapping.")
+        item = hits[0]
+        if clear:
+            if not getattr(item, "epg_channel", ""):
+                return {"changed": False, "channel": name[:120],
+                        "note": "That channel has no guide channel chosen by hand."}
+            manager.clear_epg_override(item)
+        else:
+            gid = (guide_channel or "").strip()
+            if not gid:
+                raise ToolError("guide_channel is required (an id from iptv_epg_match) — or clear=true.")
+            if not manager.epg_guide_has(gid):
+                raise ToolError(f"'{gid[:60]}' is not a channel of the loaded guide — list guide "
+                                "channels with iptv_epg_match (guide_search).")
+            manager.set_epg_override(item, gid)
+        entry = self._epg_match_entry(manager, item)
+        entry.update({"changed": True, "source": {"id": src.id, "name": src.name}})
+        if not clear and entry["matched_by"] != self._EPG_METHOD_TEXT["manual"]:
+            entry["note"] = ("The mapping is saved, but the guide has no listings for that channel "
+                             "yet — it is used as soon as the guide carries them.")
+        if self._iptv_bridge is not None:
+            # The Play tab re-reads its tiles' Now line (GUI thread, queued).
+            try:
+                self._iptv_bridge.refresh_guide()
+            except Exception:
+                logger.debug("guide refresh request failed", exc_info=True)
+        return entry
+
+    def _clean_hide_patterns(self, text: str) -> str:
+        """A hide-patterns argument as it is stored: trimmed, blanks dropped,
+        patterns joined with ', '."""
+        from iptv.visibility import MAX_PATTERNS, MAX_PATTERN_CHARS, parse_patterns
+
+        text = text or ""
+        if len(text) > MAX_PATTERN_CHARS:
+            # Not cut to size: half a pattern hides more than the whole one.
+            raise ToolError(
+                f"The hide patterns are too long — at most {MAX_PATTERN_CHARS} characters.")
+        patterns = parse_patterns(text)
+        if len(patterns) > MAX_PATTERNS:
+            # The Play tab applies them to every entry on each change.
+            raise ToolError(f"At most {MAX_PATTERNS} hide patterns per field.")
+        return ", ".join(" ".join(p.split()) for p in patterns)
 
     def _iptv_add_source(self, url: str, name: str = "", kind: str = "m3u_url",
                          epg_url: str = "", username: str = "", password: str = "",
                          user_agent: str = "", referer: str = "", enabled: bool = True,
                          auto_refresh_minutes: int = 0, validate: bool = True,
-                         content_type: str = "auto") -> Dict[str, Any]:
+                         content_type: str = "auto", exclude_groups: str = "",
+                         exclude_names: str = "") -> Dict[str, Any]:
         from config import IPTVSourceConfig
 
         kind = (kind or "m3u_url").strip().lower()
@@ -4378,6 +4780,8 @@ class ToolRegistry:
             username=(username or "").strip(), password=password or "",
             enabled=bool(enabled), auto_refresh_minutes=max(0, int(auto_refresh_minutes or 0)),
             epg_url=(epg_url or "").strip(), content_type=content_type,
+            exclude_groups=self._clean_hide_patterns(exclude_groups),
+            exclude_names=self._clean_hide_patterns(exclude_names),
         )
         self.config.iptv.sources.append(source)
         self._persist_config()
@@ -4385,7 +4789,9 @@ class ToolRegistry:
             "success": True,
             "source": {"id": source.id, "name": source.name, "kind": source.kind,
                        "url": source.url, "enabled": source.enabled,
-                       "content_type": source.content_type},
+                       "content_type": source.content_type,
+                       "exclude_groups": source.exclude_groups,
+                       "exclude_names": source.exclude_names},
             "note": f"Source saved. {self._apply_iptv_config_live()}",
         }
 
@@ -4394,10 +4800,22 @@ class ToolRegistry:
                             username: Optional[str] = None, password: Optional[str] = None,
                             user_agent: Optional[str] = None, referer: Optional[str] = None,
                             auto_refresh_minutes: Optional[int] = None,
-                            content_type: Optional[str] = None) -> Dict[str, Any]:
+                            content_type: Optional[str] = None,
+                            exclude_groups: Optional[str] = None,
+                            exclude_names: Optional[str] = None) -> Dict[str, Any]:
         target, error = self._find_iptv_source(source)
         if target is None:
             return {"success": False, "error": error}
+        # Cleaned first: refused patterns must not leave half an update on
+        # the source (saved by whatever writes the settings next).
+        exclude_groups = (self._clean_hide_patterns(exclude_groups)
+                          if exclude_groups is not None else None)
+        exclude_names = (self._clean_hide_patterns(exclude_names)
+                         if exclude_names is not None else None)
+        # Everything that can be refused is refused before anything is
+        # written: a rejected argument must not leave half an update on the
+        # source (saved by whatever writes the settings next).
+        changes: Dict[str, Any] = {}
         if url:
             if target.kind in ("m3u_url", "xtream"):
                 url = validate_public_http_url(url)
@@ -4406,34 +4824,42 @@ class ToolRegistry:
             clash = [s.name for s in self.config.iptv.sources if s.url == url and s.id != target.id]
             if clash:
                 return {"success": False, "error": "Another source already uses this URL: " + ", ".join(clash)}
-            target.url = url
+            changes["url"] = url
         if epg_url is not None and target.kind != "local_folder":
-            target.epg_url = validate_public_http_url(epg_url) if epg_url else ""
+            changes["epg_url"] = validate_public_http_url(epg_url) if epg_url else ""
         if name:
-            target.name = name.strip()
+            changes["name"] = name.strip()
         if enabled is not None:
-            target.enabled = bool(enabled)
+            changes["enabled"] = bool(enabled)
         if username is not None:
-            target.username = username.strip()
+            changes["username"] = username.strip()
         if password is not None:
-            target.password = password
+            changes["password"] = password
         if user_agent is not None:
-            target.user_agent = user_agent.strip()
+            changes["user_agent"] = user_agent.strip()
         if referer is not None:
-            target.referer = referer.strip()
+            changes["referer"] = referer.strip()
         if auto_refresh_minutes is not None:
-            target.auto_refresh_minutes = max(0, int(auto_refresh_minutes))
+            changes["auto_refresh_minutes"] = max(0, int(auto_refresh_minutes))
         if content_type is not None:
             content_type = (content_type or "auto").strip().lower()
             if content_type not in ("auto", "live", "vod"):
                 raise ToolError("content_type must be 'auto', 'live' or 'vod'")
-            target.content_type = content_type
+            changes["content_type"] = content_type
+        if exclude_groups is not None:
+            changes["exclude_groups"] = exclude_groups
+        if exclude_names is not None:
+            changes["exclude_names"] = exclude_names
+        for field, value in changes.items():
+            setattr(target, field, value)
         self._persist_config()
         return {
             "success": True,
             "source": {"id": target.id, "name": target.name, "kind": target.kind,
                        "url": target.url, "enabled": target.enabled,
-                       "content_type": getattr(target, "content_type", "auto") or "auto"},
+                       "content_type": getattr(target, "content_type", "auto") or "auto",
+                       "exclude_groups": getattr(target, "exclude_groups", "") or "",
+                       "exclude_names": getattr(target, "exclude_names", "") or ""},
             "note": f"Source updated. {self._apply_iptv_config_live()}",
         }
 

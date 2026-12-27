@@ -1902,7 +1902,16 @@ class IptvOrgLogos:
                 break
             token, s = m.group(1), m.group(2)
             country = country or _COUNTRY_WORDS.get(token, token if len(token) <= 3 else "")
-        return cls._normalize(s), country
+        return "".join(cls._split_country_tokens(s)), country
+
+    @staticmethod
+    def _split_country_tokens(name: str) -> List[str]:
+        """The words of a decoration-stripped name: ``'BBC One HD' ->
+        ['bbc', 'one']`` — what ``_normalize`` joins. Guide matching
+        (iptv.epg_match) compares channels word by word."""
+        s = (name or "").lower().replace("&", "and")
+        s = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", s)
+        return [t for t in re.findall(r"[a-z0-9]+", s) if t not in _LOGO_NOISE_TOKENS]
 
     # -- index ---------------------------------------------------------------
     def _logo_score(self, entry: Dict[str, Any]) -> int:

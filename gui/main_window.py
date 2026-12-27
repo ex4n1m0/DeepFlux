@@ -3004,6 +3004,11 @@ class MainWindow(QMainWindow):
             for label, _cls in IPTV_SETTINGS_PAGES:
                 action = _file_item(play_menu, tr(label))
                 action.triggered.connect(lambda _c=False, page_cls=_cls: self._open_iptv_page(page_cls))
+            play_menu.addSeparator()
+            lineup_action = _file_item(play_menu, tr("Export Lineup (M3U)..."))
+            lineup_action.triggered.connect(self._export_iptv_lineup)
+            strm_action = _file_item(play_menu, tr("Export Favorites (.strm)..."))
+            strm_action.triggered.connect(self._export_iptv_favorites)
 
         # Bookmarks live ONLY under the browser toolbar's Bookmarks button
         # (import/export + the folder tree) — nothing bookmark-related in the
@@ -5502,6 +5507,9 @@ class MainWindow(QMainWindow):
         "iptv_stop": ("⏹", "Stopping playback"),
         "iptv_set_volume": ("🔊", "Setting volume"),
         "iptv_list_sources": ("📺", "Listing IPTV sources"),
+        "iptv_check_streams": ("🩺", "Checking IPTV streams"),
+        "iptv_epg_match": ("🗓", "Matching TV guide channels"),
+        "iptv_set_epg_match": ("🗓", "Setting a channel's TV guide"),
         "iptv_add_source": ("📺", "Adding IPTV source"),
         "iptv_update_source": ("📺", "Updating IPTV source"),
         "iptv_remove_source": ("📺", "Removing IPTV source"),
@@ -5560,6 +5568,13 @@ class MainWindow(QMainWindow):
             return f"{esc(args.get('path', ''))} → {esc(args.get('new_name', ''))}"
         if tool in ("iptv_search", "iptv_epg"):
             return f"for \"{esc(args.get('query', '') or args.get('channel', ''))}\""
+        if tool in ("iptv_epg_match", "iptv_set_epg_match"):
+            # The channel is the user's own playlist text; the guide id is
+            # whatever the model read back from a tool result.
+            target = args.get("guide_channel", "")
+            return (f"\"{esc(args.get('channel', ''))}\""
+                    + (f" → guide {esc(target)}" if target
+                       else " (automatic again)" if args.get("clear") else ""))
         if tool == "iptv_play":
             return f"\"{esc(args.get('query', '') or args.get('title', '') or args.get('url', '') or args.get('file', '') or args.get('item_id', ''))}\""
         if tool == "iptv_set_volume":
@@ -7809,15 +7824,27 @@ class MainWindow(QMainWindow):
             self._open_iptv_page(cls)
 
     def _open_iptv_page(self, dialog_cls) -> None:
-        """Open one IPTV settings page and persist on OK."""
+        """Open one IPTV settings page and persist on OK.
+
+        A page that declares ``wants_manager`` gets the Play tab's running
+        manager (stream checks, health tallies, account facts)."""
+        needs_manager = (dialog_cls is IPTVMetadataDialog
+                         or getattr(dialog_cls, "wants_manager", False))
+        if needs_manager:
+            dialog = dialog_cls(self.config, self, manager=self.iptv_tab.manager)
+        else:
+            dialog = dialog_cls(self.config, self)
         if dialog_cls is IPTVMetadataDialog:
             # The cache page needs the live manager for disk stats + the
             # delete-all button, and the grid must drop its in-memory artwork
             # memos when a clear lands.
-            dialog = dialog_cls(self.config, self, manager=self.iptv_tab.manager)
             dialog.cache_cleared.connect(self.iptv_tab.reset_artwork_state)
-        else:
-            dialog = dialog_cls(self.config, self)
+        if hasattr(dialog, "health_changed"):
+            # A stream check changed verdicts: tiles and rows repaint.
+            dialog.health_changed.connect(self.iptv_tab.refresh_health)
+        if hasattr(dialog, "guide_changed"):
+            # A guide mapping changed: tiles and rows ask for their Now line.
+            dialog.guide_changed.connect(self.iptv_tab.refresh_guide)
         if dialog.exec() == QDialog.Accepted:
             self.config.to_file(self.config_path)
             # Re-apply config to the running IPTV tab (sources, TMDb key, etc.).
@@ -7828,6 +7855,84 @@ class MainWindow(QMainWindow):
                 f"Player: `{self.config.iptv.preferred_player}`, "
                 f"TMDb: {'configured' if self.config.iptv.tmdb_api_key else 'not set (TVmaze fallback)'}."
             )
+
+    # -- IPTV exports (iptv.export) -------------------------------------------
+    # Both files carry the providers' stream addresses — an Xtream one holds
+    # the account's username and password — so the user is told so before
+    # choosing where anything goes, every time.
+    def _export_iptv_lineup(self) -> None:
+        """Play → Export Lineup: what the Play tab lists, as one M3U playlist."""
+        from iptv import export as iptv_export
+        try:
+            text = iptv_export.m3u_text(self.iptv_tab.manager)
+        except Exception:
+            logger.exception("lineup export could not be prepared")
+            QMessageBox.warning(self, tr("Export Lineup"), tr("The lineup could not be prepared."))
+            return
+        if "#EXTINF:" not in text:
+            QMessageBox.information(
+                self, tr("Export Lineup"),
+                tr("Nothing to export yet — no source is loaded in the Play tab."))
+            return
+        if QMessageBox.question(self, tr("Export Lineup"), tr(
+                "The exported playlist carries the stream addresses of your providers. "
+                "For an Xtream source, every address includes your username and "
+                "password. Share the file carefully.")) != QMessageBox.Yes:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, tr("Export Lineup"),
+            os.path.join(os.path.expanduser("~"), "DeepFlux.m3u"),
+            tr("M3U playlist (*.m3u *.m3u8)"))
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        except OSError as exc:
+            QMessageBox.warning(self, tr("Export Lineup"), tr(
+                "The file could not be written: {error}").format(error=exc))
+            return
+        QMessageBox.information(self, tr("Export Lineup"), tr(
+            "Saved {n} entries to {path}.").format(n=text.count("#EXTINF:"), path=path))
+
+    def _export_iptv_favorites(self) -> None:
+        """Play → Export Favorites: one .strm file per favorite (a series: a
+        folder with one per episode), in a new \"DeepFlux Favorites\" folder
+        inside the folder the user picks."""
+        from iptv import export as iptv_export
+        manager = self.iptv_tab.manager
+        try:
+            files = iptv_export.strm_files(manager)
+        except Exception:
+            logger.exception("favorites export could not be prepared")
+            files = []
+        if not files:
+            QMessageBox.information(
+                self, tr("Export Favorites"),
+                tr("Nothing to export yet — mark some channels or movies as favorites first."))
+            return
+        if QMessageBox.question(self, tr("Export Favorites"), tr(
+                "Each favorite becomes a small .strm file holding its stream address — "
+                "for an Xtream favorite, that address includes your username and "
+                "password. Share the folder carefully.")) != QMessageBox.Yes:
+            return
+        parent = QFileDialog.getExistingDirectory(
+            self, tr("Export Favorites — choose the folder that will hold “DeepFlux Favorites”"),
+            os.path.expanduser("~"))
+        if not parent:
+            return
+        folder = os.path.join(parent, "DeepFlux Favorites")
+        failures: list = []
+        try:
+            written = iptv_export.write_strm(manager, folder, failures=failures)
+        except OSError as exc:
+            QMessageBox.warning(self, tr("Export Favorites"), tr(
+                "The files could not be written: {error}").format(error=exc))
+            return
+        note = (" " + tr("{n} could not be written — {error}").format(
+            n=len(failures), error=failures[0]) if failures else "")
+        QMessageBox.information(self, tr("Export Favorites"), tr(
+            "Saved {n} file(s) to {path}.").format(n=len(written), path=folder) + note)
 
     def _open_sources(self) -> None:
         """Open the Sources management dialog."""

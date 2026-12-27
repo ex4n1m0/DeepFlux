@@ -14,12 +14,15 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 import uuid
 from typing import Optional
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -31,7 +34,10 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -46,6 +52,9 @@ from gui.milkdrop import list_presets, preset_name
 from gui.window_sizing import roomy
 from gui.i18n import tr
 from gui.fonts import scale_qss
+from iptv import epg_match as iptv_epg_match
+from iptv import health as iptv_health
+from iptv.visibility import pattern_text
 
 logger = logging.getLogger(__name__)
 
@@ -126,11 +135,36 @@ _SHARED_STYLE = """
 
 def _make_hint(text: str) -> QLabel:
     """Word-wrapped hint label — long single-line hints used to stretch the
-    dialog far wider than the screen-friendly size."""
+    dialog far wider than the screen-friendly size. Plain text, always:
+    QLabel GUESSES per text whether it is markup, and these labels carry
+    what a provider wrote (an account status, channel names, the guide's
+    own names) — a name like <img src='file:///…'> would display that local
+    image (measured 2026-12-13, see _PlainLabel in gui/iptv_tab.py)."""
     hint = QLabel(text)
+    hint.setTextFormat(Qt.PlainText)
     hint.setObjectName("hint")
     hint.setWordWrap(True)
     return hint
+
+
+def _emit(signal, *args) -> bool:
+    """Hand a worker thread's answer to a page. False — and nothing logged —
+    when the page is gone by then.
+
+    Why it can be gone while its work still runs (measured on PySide 6.12.0):
+    a dialog that went through exec() is destroyed the moment its last Python
+    reference goes, and every dialog it parented goes with it. Closing the
+    Sources page therefore destroys the Stream Check page it opened
+    ("Check streams…") while that page's cancelled check is still finishing.
+    The manager records those verdicts all the same; only the page's own
+    copy of them is lost. Every worker callback of these pages goes through
+    here — a bare ``self._x.emit(...)`` in one raises "Signal source has
+    been deleted" (an error line per answer, in the owner's log 2026-12-28)."""
+    try:
+        signal.emit(*args)
+        return True
+    except RuntimeError:        # "Signal source has been deleted"
+        return False
 
 
 class _SettingsPage(QDialog):
@@ -228,7 +262,28 @@ class _SourceEditDialog(QDialog):
         self.auto_refresh = QSpinBox()
         self.auto_refresh.setRange(0, 10080)
         self.auto_refresh.setSuffix(" min")
+        self.auto_refresh.setToolTip(tr(
+            'Refresh this source by itself every N minutes (15 or more). '
+            '0 = only when you press refresh.'))
         form.addRow(tr('Auto-refresh:'), self.auto_refresh)
+
+        # Hide patterns — a view rule (iptv.visibility): entries whose group
+        # or name matches are left out of the Play tab's lists, counts and
+        # search. Nothing is removed from the playlist itself, and a
+        # favorite stays visible.
+        self.exclude_groups = QLineEdit()
+        self.exclude_groups.setPlaceholderText("radio, shop*, VOD|Trailers")
+        self.exclude_groups.setToolTip(tr(
+            'Groups to leave out of the Play tab for this source. Separate several '
+            'with commas or semicolons; each is matched as part of the group name '
+            '(case does not matter), * and ? are wildcards. Favorites stay visible.'))
+        form.addRow(tr('Hide groups:'), self.exclude_groups)
+        self.exclude_names = QLineEdit()
+        self.exclude_names.setPlaceholderText("event, *promo*")
+        self.exclude_names.setToolTip(tr(
+            'Names to leave out of the Play tab for this source, the same way as '
+            'the groups. Favorites stay visible.'))
+        form.addRow(tr('Hide names:'), self.exclude_names)
 
         self.enabled = QCheckBox(tr('Enabled'))
         self.enabled.setChecked(True)
@@ -285,6 +340,8 @@ class _SourceEditDialog(QDialog):
         self.password.setText(s.password)
         self.auto_refresh.setValue(s.auto_refresh_minutes)
         self.epg_url.setText(getattr(s, "epg_url", ""))
+        self.exclude_groups.setText(pattern_text(getattr(s, "exclude_groups", "")))
+        self.exclude_names.setText(pattern_text(getattr(s, "exclude_names", "")))
         ct_map = {"auto": 0, "live": 1, "vod": 2}
         self.content_type.setCurrentIndex(
             ct_map.get(getattr(s, "content_type", "auto"), 0))
@@ -296,6 +353,24 @@ class _SourceEditDialog(QDialog):
             if error:
                 QMessageBox.warning(self, tr('Invalid EPG URL'), error)
                 self.epg_url.setFocus()
+                return
+        # The Play tab applies the hide patterns to every entry each time
+        # they change: their number is capped, and so is the length of a
+        # field (the agent's tool refuses the same two).
+        from iptv.visibility import MAX_PATTERNS, MAX_PATTERN_CHARS, pattern_text, parse_patterns
+        for widget in (self.exclude_groups, self.exclude_names):
+            text = widget.text()
+            if len(text) > MAX_PATTERN_CHARS:
+                QMessageBox.warning(self, tr('Hide patterns too long'), tr(
+                    'At most {n} characters per field — shorten the patterns.').format(
+                    n=MAX_PATTERN_CHARS))
+                widget.setFocus()
+                return
+            if len(parse_patterns(text)) > MAX_PATTERNS:
+                QMessageBox.warning(self, tr('Too many patterns'), tr(
+                    'At most {n} hide patterns per field — shorten the list.').format(
+                    n=MAX_PATTERNS))
+                widget.setFocus()
                 return
         super().accept()
 
@@ -313,6 +388,8 @@ class _SourceEditDialog(QDialog):
             auto_refresh_minutes=self.auto_refresh.value(),
             epg_url=self.epg_url.text().strip(),
             content_type=self.content_type.currentData() or "auto",
+            exclude_groups=self.exclude_groups.text().strip(),
+            exclude_names=self.exclude_names.text().strip(),
             enabled=self.enabled.isChecked(),
         )
 
@@ -320,16 +397,27 @@ class _SourceEditDialog(QDialog):
 class IPTVSourcesDialog(_SettingsPage):
     """Playlist sources table (add/edit/remove). Mutations apply to
     config.iptv.sources immediately; OK/Cancel only decides whether the
-    caller persists to disk."""
+    caller persists to disk.
 
-    def __init__(self, config: DeeptorrentConfig, parent: Optional[QWidget] = None) -> None:
+    With the running manager it also shows each source's last stream-check
+    tally and account (Xtream), and "Check streams…" opens the check page
+    for the selected source."""
+
+    wants_manager = True
+    # Forwarded from the Stream Check page opened by "Check streams…".
+    health_changed = Signal()
+
+    def __init__(self, config: DeeptorrentConfig, parent: Optional[QWidget] = None,
+                 manager=None) -> None:
         super().__init__(config, "IPTV — Playlist Sources", parent)
+        self._manager = manager
 
         src_group = QGroupBox(tr('Playlist Sources'))
         sl = QVBoxLayout(src_group)
 
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels([tr('Name'), tr('Type'), tr('URL / Server'), tr('Auto-refresh'), tr('Enabled')])
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(
+            [tr('Name'), tr('Type'), tr('URL / Server'), tr('Auto-refresh'), tr('Status'), tr('Enabled')])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -346,6 +434,11 @@ class IPTVSourcesDialog(_SettingsPage):
         del_btn = QPushButton(tr('Remove'))
         del_btn.clicked.connect(self._remove_source)
         btns.addWidget(del_btn)
+        self.check_btn = QPushButton(tr('Check streams…'))
+        self.check_btn.setToolTip(tr('Find dead streams in the selected source.'))
+        self.check_btn.clicked.connect(self._check_source)
+        self.check_btn.setEnabled(manager is not None)
+        btns.addWidget(self.check_btn)
         btns.addStretch()
         sl.addLayout(btns)
         self.body.addWidget(src_group)
@@ -360,7 +453,23 @@ class IPTVSourcesDialog(_SettingsPage):
             self.table.setItem(r, 1, QTableWidgetItem(s.kind))
             self.table.setItem(r, 2, QTableWidgetItem(s.url))
             self.table.setItem(r, 3, QTableWidgetItem(f"{s.auto_refresh_minutes} min"))
-            self.table.setItem(r, 4, QTableWidgetItem("Yes" if s.enabled else "No"))
+            status = QTableWidgetItem(_health_summary_text(self._manager, s))
+            account, warn = (_account_text(self._manager.account_status(s.id))
+                             if self._manager is not None else ("", False))
+            if warn:
+                status.setForeground(QColor(232, 112, 96))
+            self.table.setItem(r, 4, status)
+            self.table.setItem(r, 5, QTableWidgetItem("Yes" if s.enabled else "No"))
+
+    def _check_source(self) -> None:
+        s = self._selected_source()
+        if s is None:
+            return
+        page = IPTVStreamCheckDialog(self.config, self, manager=self._manager,
+                                     source_id=s.id)
+        page.health_changed.connect(self.health_changed)
+        page.exec()
+        self._load_sources()
 
     def _selected_source(self) -> Optional[IPTVSourceConfig]:
         r = self.table.currentRow()
@@ -484,7 +593,7 @@ class IPTVMetadataDialog(_SettingsPage):
     def _refresh_stats(self) -> None:
         def _work() -> None:
             try:
-                self._stats_ready.emit(self._manager.cache_stats())
+                _emit(self._stats_ready, self._manager.cache_stats())
             except Exception:
                 logger.exception("cache stats failed")
         threading.Thread(target=_work, daemon=True).start()
@@ -511,7 +620,7 @@ class IPTVMetadataDialog(_SettingsPage):
             return
         self.clear_btn.setEnabled(False)
         self.clear_btn.setText(tr('Deleting…'))
-        self._manager.clear_caches_async(lambda summary: self._clear_done.emit(summary))
+        self._manager.clear_caches_async(lambda summary: _emit(self._clear_done, summary))
 
     def _on_clear_done(self, summary: dict) -> None:
         self.clear_btn.setEnabled(True)
@@ -733,6 +842,10 @@ class IPTVPlaybackDialog(_SettingsPage):
         pl.addRow(tr('MilkDrop preset:'), self.preset)
 
         self.auto_next = QCheckBox(tr('Auto-try next source on dead stream'))
+        self.auto_next.setToolTip(tr(
+            'When a live channel still does not answer after the retries, the same '
+            'channel from another of your sources (or another listing of it) is tried '
+            'automatically. Switched off, the error screen offers a button for it instead.'))
         pl.addRow("", self.auto_next)
         self.body.addWidget(play_group)
 
@@ -810,8 +923,1060 @@ class IPTVPlaybackDialog(_SettingsPage):
 # purpose:
 # this module is imported during `gui/__init__` (via main_window), long before
 # the UI language is set — consumers translate with gui.i18n.tr at render time.
+def _health_summary_text(manager, s: IPTVSourceConfig) -> str:
+    """The Sources table's Status cell: the last check's tally and, for an
+    Xtream source, what the account says (expiry, connections)."""
+    if manager is None:
+        return ""
+    parts = []
+    try:
+        summary = manager.stream_health_summary(s.id)
+        counts = summary["counts"]
+        if summary["checked"]:
+            ok = counts.get(iptv_health.OK, 0)
+            problems = sum(n for k, n in counts.items() if k in iptv_health.PROBLEM_STATUSES)
+            tally = tr('{ok} OK') if not problems else tr('{ok} OK · {problems} problems')
+            parts.append(tally.format(ok=ok, problems=problems))
+        account, _warn = _account_text(manager.account_status(s.id))
+        if account:
+            parts.append(account)
+    except Exception:
+        logger.debug("health summary failed", exc_info=True)
+    return "  ·  ".join(parts)
+
+
+def _account_text(account) -> tuple:
+    """(text, warn) for an Xtream account: status, expiry and the connections
+    in use. ``warn`` is True when it is not active or expires within a week."""
+    if not account:
+        return "", False
+    bits = []
+    status = str(account.get("status") or "")
+    warn = status.lower() not in ("", "active", "1", "enabled")
+    if status:
+        bits.append(status if not warn or status.lower() != "expired" else tr("Expired"))
+    expires = iptv_health.account_expiry_text(account)
+    days = iptv_health.account_days_left(account)
+    if expires:
+        if days is not None and days <= 7:
+            warn = True
+            bits.append(tr('expires {date} (in {days} days)').format(date=expires, days=max(days, 0)))
+        else:
+            bits.append(tr('until {date}').format(date=expires))
+    used, limit = account.get("active_cons"), account.get("max_connections")
+    if used not in (None, "") and limit not in (None, ""):
+        bits.append(tr('{used} of {limit} connections in use').format(used=used, limit=limit))
+    return " · ".join(bits), warn
+
+
+class IPTVStreamCheckDialog(_SettingsPage):
+    """Find dead streams before pressing Play.
+
+    Checks a sample of one source's channels and movies (iptv.health, run by
+    the manager on its own workers) and lists what came back. Every answer
+    reaches this page through a signal; nothing touches a widget off the
+    GUI thread."""
+
+    wants_manager = True
+    health_changed = Signal()      # verdicts changed — tiles and rows repaint
+    _result = Signal(object)       # worker -> GUI: (item, Verdict)
+    _done = Signal(object)         # worker -> GUI: summary dict
+    _server = Signal(object)       # worker -> GUI: host report dict
+
+    def __init__(self, config: DeeptorrentConfig, parent: Optional[QWidget] = None,
+                 manager=None, source_id: str = "") -> None:
+        super().__init__(config, "IPTV — Stream Check", parent)
+        self._manager = manager
+        self._touched = False
+        self._running = False
+        self._counts: dict = {}
+        self._total = 0
+        self._row_problem: list = []     # per results row: is the verdict a problem?
+
+        box = QGroupBox(tr('Stream Check'))
+        bl = QVBoxLayout(box)
+        form = QFormLayout()
+        self.source = QComboBox()
+        for s in config.iptv.sources:
+            self.source.addItem(s.name, s.id)
+        self.source.currentIndexChanged.connect(self._show_account)
+        form.addRow(tr('Source:'), self.source)
+        self.account_lbl = _make_hint("")
+        form.addRow("", self.account_lbl)
+        row1 = QHBoxLayout()
+        self.live_n = QSpinBox()
+        self.live_n.setRange(0, 500)
+        self.live_n.setValue(100)
+        self.live_n.setSuffix(" " + tr('entries'))
+        row1.addWidget(_make_hint(tr('Live channels to check:')))
+        row1.addWidget(self.live_n)
+        self.vod_n = QSpinBox()
+        self.vod_n.setRange(0, 500)
+        self.vod_n.setValue(20)
+        self.vod_n.setSuffix(" " + tr('entries'))
+        row1.addWidget(_make_hint(tr('Movies to check:')))
+        row1.addWidget(self.vod_n)
+        row1.addStretch()
+        bl.addLayout(row1)
+        self.deep = QCheckBox(tr('Thorough — also follow HLS playlists to the first segment (slower)'))
+        bl.addWidget(self.deep)
+        bl.addWidget(_make_hint(tr(
+            "Each check opens a stream for a moment, reads a little and closes it. "
+            "A provider that caps connections may answer “Busy” while you are "
+            "watching — that is not a verdict on the channel. Streams inside your "
+            "own network are contacted only for playlists that came from there.")))
+
+        btns = QHBoxLayout()
+        self.check_btn = QPushButton(tr('Check streams'))
+        self.check_btn.setObjectName("btn_accent")
+        self.check_btn.clicked.connect(lambda: self._start(False))
+        btns.addWidget(self.check_btn)
+        self.recheck_btn = QPushButton(tr('Re-check problems'))
+        self.recheck_btn.setToolTip(tr('Check only the entries the last check found a problem with.'))
+        self.recheck_btn.clicked.connect(lambda: self._start(True))
+        btns.addWidget(self.recheck_btn)
+        self.cancel_btn = QPushButton(tr('Cancel'))
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(self._cancel)
+        btns.addWidget(self.cancel_btn)
+        self.forget_btn = QPushButton(tr('Forget results'))
+        self.forget_btn.setToolTip(tr('Clears the verdicts of this source.'))
+        self.forget_btn.clicked.connect(self._forget)
+        btns.addWidget(self.forget_btn)
+        self.server_btn = QPushButton(tr('Test server'))
+        self.server_btn.setToolTip(tr('Connects to the source’s server a few times and times it.'))
+        self.server_btn.clicked.connect(self._test_server)
+        btns.addWidget(self.server_btn)
+        btns.addStretch()
+        bl.addLayout(btns)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.hide()
+        bl.addWidget(self.progress)
+        self.status_lbl = _make_hint("")
+        bl.addWidget(self.status_lbl)
+        self.body.addWidget(box)
+
+        res = QGroupBox(tr('Results'))
+        rl = QVBoxLayout(res)
+        flt = QHBoxLayout()
+        self.only_problems = QCheckBox(tr('Problems only'))
+        self.only_problems.toggled.connect(self._apply_filter)
+        flt.addWidget(self.only_problems)
+        self.copy_btn = QPushButton(tr('Copy list'))
+        self.copy_btn.clicked.connect(self._copy_list)
+        flt.addWidget(self.copy_btn)
+        flt.addStretch()
+        rl.addLayout(flt)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(
+            [tr('Name'), tr('Status'), tr('Detail'), tr('ms'), tr('Checked')])
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.verticalHeader().setDefaultSectionSize(20)
+        rl.addWidget(self.table)
+        self.body.addWidget(res)
+
+        self._result.connect(self._on_result)
+        self._done.connect(self._on_done)
+        self._server.connect(self._on_server)
+        if self._manager is None:
+            self.check_btn.setEnabled(False)
+            self.recheck_btn.setEnabled(False)
+            self.forget_btn.setEnabled(False)
+            self.server_btn.setEnabled(False)
+            self.status_lbl.setText(tr('Start the Play tab first — the check runs on its playlist.'))
+        idx = self.source.findData(source_id) if source_id else -1
+        if idx >= 0:
+            self.source.setCurrentIndex(idx)
+        self._show_account()
+        roomy(self)
+
+    # -- run -----------------------------------------------------------------
+    def _source_id(self) -> str:
+        return str(self.source.currentData() or "")
+
+    def _show_account(self) -> None:
+        account, warn = _account_text(
+            self._manager.account_status(self._source_id()) if self._manager else None)
+        self.account_lbl.setText(tr('Account: {text}').format(text=account) if account else "")
+        self.account_lbl.setStyleSheet(
+            "color: #e67e22; font-weight: bold;" if warn else "")   # the registered warning orange
+
+    def _start(self, only_problems: bool) -> None:
+        if self._manager is None or self._running:
+            return
+        sid = self._source_id()
+        if self._manager.playlist_for(sid) is None:
+            self.status_lbl.setText(tr('This source has not loaded yet — wait for the Play tab to finish.'))
+            return
+        self.table.setRowCount(0)
+        self._row_problem = []
+        self._counts = {}
+        self._total = 0
+        started = self._manager.check_streams_async(
+            sid, live_limit=self.live_n.value(), vod_limit=self.vod_n.value(),
+            deep=self.deep.isChecked(), only_problems=only_problems,
+            on_result=lambda item, v: _emit(self._result, (item, v)),
+            on_done=lambda summary: _emit(self._done, summary))
+        if started:
+            self._running = True
+            self._set_running(True)
+            return
+        if self._manager.stream_check_running():
+            self.status_lbl.setText(tr('A check is already running.'))
+        elif only_problems:
+            self.status_lbl.setText(tr('No problems on record — run a check first.'))
+        else:
+            self.status_lbl.setText(tr('Nothing to check.'))
+
+    def _set_running(self, on: bool) -> None:
+        self.cancel_btn.setEnabled(on)
+        self.check_btn.setEnabled(not on and self._manager is not None)
+        self.recheck_btn.setEnabled(not on and self._manager is not None)
+        self.source.setEnabled(not on)
+        self.progress.setVisible(on)
+        if on:
+            self.progress.setRange(0, 0)    # busy indicator until the first answer
+            self.status_lbl.setText(tr('Checking…'))
+
+    def _cancel(self) -> None:
+        if self._manager is not None:
+            self._manager.cancel_stream_check()
+
+    def _on_result(self, pair) -> None:
+        from gui.iptv_tab import _paint_text
+        item, verdict = pair
+        self._touched = True
+        self._counts[verdict.status] = self._counts.get(verdict.status, 0) + 1
+        checked = sum(self._counts.values())
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        self._row_problem.append(verdict.is_problem)
+        name = getattr(item, "name", "") or getattr(item, "display_name", "") or ""
+        cells = (_paint_text(name), tr(verdict.label), _paint_text(verdict.detail),
+                 str(verdict.latency_ms) if verdict.latency_ms else "",
+                 time.strftime("%H:%M", time.localtime()))
+        for c, text in enumerate(cells):
+            cell = QTableWidgetItem(text)
+            if c == 1 and verdict.is_problem:
+                cell.setForeground(QColor(232, 112, 96))
+            self.table.setItem(r, c, cell)
+        if self.only_problems.isChecked() and not verdict.is_problem:
+            self.table.setRowHidden(r, True)
+        self.table.scrollToBottom()
+        self._say_counts(checked)
+
+    def _say_counts(self, checked: int) -> None:
+        ok = self._counts.get(iptv_health.OK, 0)
+        problems = sum(n for k, n in self._counts.items() if k in iptv_health.PROBLEM_STATUSES)
+        self.status_lbl.setText(tr('Checked {checked} — {ok} OK · {problems} problems').format(
+            checked=checked, ok=ok, problems=problems))
+
+    def _on_done(self, summary: dict) -> None:
+        self._running = False
+        self._set_running(False)
+        total = max(1, int(summary.get("total") or 0))
+        checked = sum(self._counts.values())
+        # Busy indicator while running (the sample size is the manager's to
+        # know); the finished bar shows how much of the run was answered.
+        self.progress.setRange(0, total)
+        self.progress.setValue(min(checked, total))
+        self._say_counts(checked)
+        if summary.get("unchecked"):
+            self.status_lbl.setText(self.status_lbl.text() + " — " + tr(
+                '{n} not checked (cancelled)').format(n=summary["unchecked"]))
+        self.health_changed.emit()
+
+    def _forget(self) -> None:
+        if self._manager is None:
+            return
+        self._manager.clear_stream_health(self._source_id())
+        self.table.setRowCount(0)
+        self._row_problem = []
+        self._counts = {}
+        self.progress.setValue(0)
+        self.status_lbl.setText(tr('Results forgotten.'))
+        self._touched = True
+        self.health_changed.emit()
+
+    def _test_server(self) -> None:
+        if self._manager is None:
+            return
+        sid = self._source_id()
+        if not self._manager.host_report_async(sid, on_done=lambda r: _emit(self._server, r)):
+            self.status_lbl.setText(tr('This source has no server to test (a file or a folder).'))
+            return
+        self.server_btn.setEnabled(False)
+        self.status_lbl.setText(tr('Testing server…'))
+
+    def _on_server(self, report: dict) -> None:
+        self.server_btn.setEnabled(True)
+        if not report.get("attempts"):
+            self.status_lbl.setText(tr('The server has no address to test.'))
+        elif report.get("reachable"):
+            self.status_lbl.setText(tr(
+                'Server {host}: {avg} ms average ({min}–{max} ms, spread {jitter} ms), '
+                '{ok} of {n} connects').format(
+                host=report["host"], avg=report["avg_ms"], min=report["min_ms"],
+                max=report["max_ms"], jitter=report["jitter_ms"] or 0,
+                ok=report["attempts"] - report["failures"],
+                n=report["attempts"]))
+        else:
+            self.status_lbl.setText(tr(
+                'Server {host}: no answer ({n} of {n} connects failed)').format(
+                host=report["host"], n=report["attempts"]))
+        self._show_account()
+
+    # -- results table ---------------------------------------------------------
+    def _apply_filter(self, on: bool) -> None:
+        """Problems only: every row that is not a problem goes — an OK row
+        and a connection-limit row alike (the limit says nothing about the
+        channel)."""
+        for r in range(self.table.rowCount()):
+            problem = r < len(self._row_problem) and self._row_problem[r]
+            self.table.setRowHidden(r, bool(on) and not problem)
+
+    def _copy_list(self) -> None:
+        lines = []
+        for r in range(self.table.rowCount()):
+            if self.table.rowHidden(r) or self.table.item(r, 0) is None:
+                continue
+            name, status, detail = (self.table.item(r, c).text() for c in range(3))
+            lines.append(f"{name[:200]} — {status}" + (f" — {detail}" if detail else ""))
+        QApplication.clipboard().setText("\n".join(lines))
+
+    def done(self, result: int) -> None:  # noqa: N802
+        # Closing the page while a check runs stops it; whatever it found
+        # already is on record and the view is told once, here.
+        if self._running:
+            self._cancel()
+            self._running = False
+        if self._touched:
+            self.health_changed.emit()
+        super().done(result)
+
+
+def _guide_method_text(how: str) -> str:
+    """The Guide Mapping page's “Found by” column: how a channel reached its
+    guide channel ('' when it has none)."""
+    return {
+        iptv_epg_match.METHOD_MANUAL: tr('Chosen by you'),
+        iptv_epg_match.METHOD_ID: tr('Channel number'),
+        iptv_epg_match.METHOD_EXACT: tr('Name'),
+        iptv_epg_match.METHOD_PREFIX: tr('Name (after a pack prefix)'),
+        iptv_epg_match.METHOD_NAME: tr('Similar name'),
+    }.get(how or "", "")
+
+
+class GuidePicker(QWidget):
+    """Search the guide's channel directory and pick a channel.
+
+    Shared by the Guide Mapping page and the channel info view's “Fix guide…”.
+    An empty search box lists the guide channels that look like the one
+    being fixed; anything typed lists every guide channel whose name
+    contains every word typed. The search runs on the in-memory index, so
+    it answers as you type (debounced for the largest guides)."""
+
+    picked = Signal(str)        # a guide channel id was chosen
+    SEARCH_DEBOUNCE_MS = 200
+
+    def __init__(self, manager, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._manager = manager
+        self._channel_name = ""
+        self._current_id = ""
+        self._ids: list = []            # guide channel id per results row
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.query = QLineEdit()
+        self.query.setPlaceholderText(tr('Search the guide… (part of a channel name)'))
+        self.query.textChanged.connect(self._search_later)
+        lay.addWidget(self.query)
+        self.results = QListWidget()
+        self.results.itemDoubleClicked.connect(lambda _item: self._pick_row())
+        lay.addWidget(self.results, 1)
+        self.use_btn = QPushButton(tr('Use this guide channel'))
+        self.use_btn.clicked.connect(self._pick_row)
+        lay.addWidget(self.use_btn)
+        self.hint = _make_hint("")
+        lay.addWidget(self.hint)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(self.SEARCH_DEBOUNCE_MS)
+        self._timer.timeout.connect(self._refresh)
+        self._refresh()
+
+    def set_channel(self, name: str, current_id: str = "") -> None:
+        """Show the suggestions for the channel about to be fixed, with its
+        current guide channel ticked."""
+        self._channel_name = name or ""
+        self._current_id = current_id or ""
+        self._timer.stop()
+        self.query.clear()
+        self._refresh()
+
+    def _search_later(self, _text: str) -> None:
+        self._timer.start()
+
+    def _refresh(self) -> None:
+        from gui.iptv_tab import _paint_text
+        self._ids = []
+        self.results.clear()
+        if self._manager is None:
+            self.hint.setText("")
+            return
+        text = self.query.text().strip()
+        try:
+            if text:
+                rows = self._manager.epg_guide_search(text, limit=60)
+                self.hint.setText(tr('{n} guide channels found').format(n=len(rows)))
+            elif self._channel_name:
+                rows = self._manager.epg_candidates(self._channel_name, limit=12)
+                self.hint.setText(tr('Suggestions for “{name}” — or type to search the whole guide.').format(
+                    name=_paint_text(self._channel_name)))
+            else:
+                rows = []
+                self.hint.setText(tr('Select a channel to see suggestions — or type to search the guide.'))
+        except Exception:
+            logger.debug("guide search failed", exc_info=True)
+            rows = []
+            self.hint.setText(tr('The guide could not be searched.'))
+        for cid, name in rows:
+            self._ids.append(cid)
+            # The id tells apart same-named channels of different countries.
+            label = _paint_text(name) if name else _paint_text(cid)
+            if name and cid and name != cid:
+                label = f"{label}  ·  {_paint_text(cid)}"
+            if cid and cid == self._current_id:
+                label = "✓  " + label
+            self.results.addItem(QListWidgetItem(label))
+        if self.results.count():
+            self.results.setCurrentRow(0)
+
+    def _pick_row(self) -> None:
+        r = self.results.currentRow()
+        if 0 <= r < len(self._ids) and self._ids[r]:
+            self.picked.emit(self._ids[r])
+
+
+class GuidePickerDialog(QDialog):
+    """The channel info view's “Fix guide…”: pick the guide channel a
+    playlist channel shows the schedule of, or go back to the automatic
+    match. The caller applies ``channel_id`` / ``cleared``."""
+
+    def __init__(self, manager, channel, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.channel_id = ""       # accepted: the guide channel id to map to
+        self.cleared = False       # accepted: back to the automatic match
+        self.setWindowTitle(tr('Fix guide'))
+        self.setMinimumSize(560, 520)
+        self.setStyleSheet(scale_qss(_SHARED_STYLE))
+        from gui.iptv_tab import _paint_text
+        name = getattr(channel, "display_name", "") or getattr(channel, "name", "") or ""
+        current = ""
+        if manager is not None:
+            try:
+                current = manager.epg_channel_id(
+                    getattr(channel, "tvg_id", ""), getattr(channel, "name", ""), channel)
+            except Exception:
+                logger.debug("guide lookup failed", exc_info=True)
+        lay = QVBoxLayout(self)
+        lay.addWidget(_make_hint(tr('Pick the guide channel whose schedule “{name}” shows.').format(
+            name=_paint_text(name))))
+        self.picker = GuidePicker(manager, self)
+        self.picker.set_channel(getattr(channel, "name", ""), str(current or ""))
+        self.picker.picked.connect(self._use)
+        lay.addWidget(self.picker, 1)
+        row = QHBoxLayout()
+        self.auto_btn = QPushButton(tr('Use the automatic match'))
+        self.auto_btn.setToolTip(tr(
+            'Forgets the guide channel chosen for this channel: the schedule is '
+            'matched by channel number or name again.'))
+        self.auto_btn.clicked.connect(self._clear)
+        # Only meaningful while a choice is on record.
+        self.auto_btn.setEnabled(manager is not None and bool(getattr(channel, "epg_channel", "")))
+        row.addWidget(self.auto_btn)
+        close_btn = QPushButton(tr('Close'))
+        close_btn.clicked.connect(self.reject)
+        row.addWidget(close_btn)
+        row.addStretch()
+        lay.addLayout(row)
+
+    def _use(self, channel_id: str) -> None:
+        self.channel_id = channel_id
+        self.accept()
+
+    def _clear(self) -> None:
+        self.cleared = True
+        self.accept()
+
+
+class IPTVGuideMappingDialog(_SettingsPage):
+    """How every channel of a source finds its guide — and where to fix the
+    ones that find the wrong one or none at all.
+
+    The report is built off the GUI thread (one guide lookup per channel)
+    and arrives through a signal; the table fills in chunks, so a long
+    channel list never freezes the page. A mapping made here is a user
+    override: it survives refreshes and cache clears."""
+
+    wants_manager = True
+    guide_changed = Signal()       # a mapping changed — tiles repaint their Now line
+    _report = Signal(object)       # worker -> GUI: (generation, [(channel, guide id, how)])
+
+    ROW_CAP = 3000                 # rows the table fills with at most …
+    ROWS_PER_TURN = 400            # … this many per timer turn
+
+    def __init__(self, config: DeeptorrentConfig, parent: Optional[QWidget] = None,
+                 manager=None, source_id: str = "") -> None:
+        super().__init__(config, "IPTV — Guide Mapping", parent)
+        self._manager = manager
+        self._rows: list = []       # (channel, guide channel id, how) — the report
+        self._queue: list = []      # the rows that pass the filter, up to ROW_CAP
+        self._more = 0              # rows beyond the cap
+        self._next = 0              # next _queue row to fill
+        self._fill_gen = 0
+        self._gen = 0               # which report request is current
+        self._row_of: dict = {}     # channel id -> table row
+        self._selected = None       # the channel being fixed
+        self._touched = False
+
+        box = QGroupBox(tr('Guide Mapping'))
+        bl = QVBoxLayout(box)
+        form = QFormLayout()
+        self.source = QComboBox()
+        for s in config.iptv.sources:
+            self.source.addItem(s.name, s.id)
+        self.source.currentIndexChanged.connect(self._reload)
+        form.addRow(tr('Source:'), self.source)
+        bl.addLayout(form)
+        bl.addWidget(_make_hint(tr(
+            'A channel finds its guide by its channel number, then by its name. '
+            'A name is only used when exactly one guide channel fits. Pick a '
+            'channel here to see how it was found — and choose another guide '
+            'channel when the schedule is wrong or missing.')))
+        flt = QHBoxLayout()
+        self.filter = QComboBox()
+        self.filter.addItem(tr('All channels'), "all")
+        self.filter.addItem(tr('No guide'), "none")
+        self.filter.addItem(tr('Chosen by you'), "manual")
+        self.filter.addItem(tr('Found by name'), "name")
+        self.filter.currentIndexChanged.connect(self._refill)
+        flt.addWidget(self.filter)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(tr('Channel name contains…'))
+        self.search.textChanged.connect(self._refill)
+        flt.addWidget(self.search, 1)
+        bl.addLayout(flt)
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(
+            [tr('Channel'), tr('Guide channel'), tr('Found by')])
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.verticalHeader().setDefaultSectionSize(20)
+        self.table.itemSelectionChanged.connect(self._on_select)
+        bl.addWidget(self.table)
+        self.status_lbl = _make_hint("")
+        bl.addWidget(self.status_lbl)
+        self.body.addWidget(box)
+
+        fix = QGroupBox(tr('Fix the selected channel'))
+        fl = QVBoxLayout(fix)
+        self.picker = GuidePicker(manager, self)
+        self.picker.picked.connect(self._map)
+        fl.addWidget(self.picker)
+        frow = QHBoxLayout()
+        self.clear_btn = QPushButton(tr('Use the automatic match'))
+        self.clear_btn.setToolTip(tr(
+            'Forgets the guide channel chosen for this channel: the schedule is '
+            'matched by channel number or name again.'))
+        self.clear_btn.clicked.connect(self._clear)
+        self.clear_btn.setEnabled(False)
+        frow.addWidget(self.clear_btn)
+        frow.addStretch()
+        fl.addLayout(frow)
+        self.body.addWidget(fix)
+
+        self._report.connect(self._on_report)
+        if self._manager is None:
+            self.picker.use_btn.setEnabled(False)
+        idx = self.source.findData(source_id) if source_id else -1
+        if idx >= 0:
+            # Positioned silently: _reload below is the one report request.
+            self.source.blockSignals(True)
+            self.source.setCurrentIndex(idx)
+            self.source.blockSignals(False)
+        self._reload()
+        roomy(self)
+
+    # -- helpers -----------------------------------------------------------------
+    def _source_id(self) -> str:
+        return str(self.source.currentData() or "")
+
+    def _channel_name(self, ch) -> str:
+        return getattr(ch, "display_name", "") or getattr(ch, "name", "") or ""
+
+    def _guide_name(self, cid: str) -> str:
+        if not cid or self._manager is None:
+            return cid
+        try:
+            return str(self._manager.epg_guide_name(cid) or cid)
+        except Exception:
+            return cid
+
+    def _passes(self, how: str, ch) -> bool:
+        f = self.filter.currentData()
+        if f == "none" and how:
+            return False
+        if f == "manual" and how != iptv_epg_match.METHOD_MANUAL:
+            return False
+        if f == "name" and how not in (iptv_epg_match.METHOD_EXACT, iptv_epg_match.METHOD_PREFIX,
+                                       iptv_epg_match.METHOD_NAME):
+            return False
+        q = self.search.text().strip().lower()
+        return not q or q in self._channel_name(ch).lower()
+
+    # -- the report --------------------------------------------------------------
+    def _reload(self) -> None:
+        self._gen += 1
+        gen = self._gen
+        self._rows = []
+        self._selected = None
+        self._refill()
+        self.picker.set_channel("")
+        self.clear_btn.setEnabled(False)
+        if self._manager is None:
+            self.status_lbl.setText(tr('Start the Play tab first — the mapping works on its loaded playlist.'))
+            return
+        started = self._manager.epg_channel_report_async(
+            self._source_id(), on_done=lambda rows: _emit(self._report, (gen, rows)))
+        if not started:
+            self.status_lbl.setText(tr('This source has not loaded yet — wait for the Play tab to finish.'))
+
+    def _on_report(self, pair) -> None:
+        gen, rows = pair
+        if gen != self._gen:
+            return      # the user moved to another source meanwhile
+        self._rows = rows
+        self._refill()
+
+    # -- the table ---------------------------------------------------------------
+    def _refill(self) -> None:
+        self._fill_gen += 1
+        self.table.setUpdatesEnabled(False)
+        self.table.clearContents()
+        self.table.setRowCount(0)
+        self._row_of = {}
+        wanted = [r for r in self._rows if self._passes(r[2], r[0])]
+        self._queue = wanted[:self.ROW_CAP]
+        self._more = len(wanted) - len(self._queue)
+        self._next = 0
+        if self._queue:
+            self.table.setRowCount(len(self._queue))
+            gen = self._fill_gen
+            QTimer.singleShot(0, lambda: self._fill_step(gen))
+        else:
+            self.table.setUpdatesEnabled(True)
+        self._say_counts()
+
+    def _fill_step(self, gen: int) -> None:
+        # Only the newest fill runs: a newer filter or a closed page stops
+        # this chain (the newer one owns the update switch from here on).
+        if gen != self._fill_gen:
+            return
+        end = min(self._next + self.ROWS_PER_TURN, len(self._queue))
+        for r in range(self._next, end):
+            ch, cid, how = self._queue[r]
+            self._write_row(r, ch, cid, how)
+            self._row_of[getattr(ch, "id", "")] = r
+        self._next = end
+        if end < len(self._queue):
+            QTimer.singleShot(0, lambda: self._fill_step(gen))
+        else:
+            self.table.setUpdatesEnabled(True)
+
+    def _write_row(self, r: int, ch, cid: str, how: str) -> None:
+        from gui.iptv_tab import _paint_text
+        cells = (_paint_text(self._channel_name(ch)), _paint_text(self._guide_name(cid)),
+                 _guide_method_text(how) or tr('No guide'))
+        for c, text in enumerate(cells):
+            cell = QTableWidgetItem(text)
+            if not how and c >= 1:
+                cell.setForeground(QColor(232, 112, 96))
+            self.table.setItem(r, c, cell)
+
+    def _say_counts(self) -> None:
+        n = len(self._rows)
+        if not n:
+            return      # "not loaded yet" and the like stay on show
+        by: dict = {}
+        for _ch, _cid, how in self._rows:
+            if how:
+                by[how] = by.get(how, 0) + 1
+        text = tr('{n} channels · {id} by channel number · {name} by name · {manual} chosen by you · {none} with no guide').format(
+            n=n, id=by.get(iptv_epg_match.METHOD_ID, 0),
+            name=sum(by.get(k, 0) for k in (iptv_epg_match.METHOD_EXACT, iptv_epg_match.METHOD_PREFIX,
+                                            iptv_epg_match.METHOD_NAME)),
+            manual=by.get(iptv_epg_match.METHOD_MANUAL, 0),
+            none=n - sum(by.values()))
+        if self._more > 0:
+            text += " — " + tr('showing {shown}; type in the search box to narrow.').format(
+                shown=len(self._queue))
+        self.status_lbl.setText(text)
+
+    def _on_select(self) -> None:
+        rows = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
+        self._selected = None
+        self.clear_btn.setEnabled(False)
+        if not rows:
+            return
+        r = rows[0].row()
+        if r >= self._next:
+            return      # not filled yet
+        ch, cid, how = self._queue[r]
+        self._selected = ch
+        self.picker.set_channel(self._channel_name(ch), cid)
+        self.clear_btn.setEnabled(how == iptv_epg_match.METHOD_MANUAL)
+
+    # -- changing a mapping --------------------------------------------------------
+    def _live(self, ch):
+        """The current copy of a report row's channel: a playlist refreshed
+        while the page is open replaces its entries, and the mapping must
+        land on the copy the Play tab shows."""
+        if self._manager is None:
+            return ch
+        pl = self._manager.playlist_for(self._source_id())
+        cid = getattr(ch, "id", "")
+        if pl is not None and cid:
+            for c in pl.channels:
+                if getattr(c, "id", "") == cid:
+                    return c
+        return ch
+
+    def _map(self, guide_cid: str) -> None:
+        if self._selected is None or self._manager is None or not guide_cid:
+            return
+        ch = self._live(self._selected)
+        self._manager.set_epg_override(ch, guide_cid)
+        self._after_change(ch, guide_cid, iptv_epg_match.METHOD_MANUAL)
+
+    def _clear(self) -> None:
+        if self._selected is None or self._manager is None:
+            return
+        ch = self._live(self._selected)
+        if not getattr(ch, "epg_channel", ""):
+            return
+        self._manager.clear_epg_override(ch)
+        how = self._manager.epg_match_method(ch)
+        cid = (self._manager.epg_channel_id(getattr(ch, "tvg_id", ""),
+                                            getattr(ch, "name", ""), ch)
+               if how else "")
+        self._after_change(ch, cid, how)
+
+    def _after_change(self, ch, cid: str, how: str) -> None:
+        # The report keeps its rows; this channel's row is replaced in place
+        # (and hidden when it no longer passes the filter).
+        key = getattr(ch, "id", "")
+        for i, (c, _cid, _how) in enumerate(self._rows):
+            if getattr(c, "id", "") == key:
+                self._rows[i] = (c, cid, how)
+                break
+        self._selected = ch
+        r = self._row_of.get(key)
+        if r is not None and r < self.table.rowCount():
+            self._queue[r] = (self._queue[r][0], cid, how)
+            if self._passes(how, ch):
+                self._write_row(r, self._queue[r][0], cid, how)
+                self.table.setRowHidden(r, False)
+            else:
+                self.table.setRowHidden(r, True)
+        self.picker.set_channel(self._channel_name(ch), cid)
+        self.clear_btn.setEnabled(how == iptv_epg_match.METHOD_MANUAL)
+        self._touched = True
+        self._say_counts()
+        self.guide_changed.emit()
+
+    def done(self, result: int) -> None:  # noqa: N802
+        # A table fill still in chunks stops here (its timer turns would
+        # land on a closed page); the Play tab is told once about the maps.
+        self._fill_gen += 1
+        self.table.setUpdatesEnabled(True)
+        if self._touched:
+            self.guide_changed.emit()
+        super().done(result)
+
+
+class IPTVNetworkSharingDialog(_SettingsPage):
+    """Let the players on the local network use the Play tab's lists — a TV,
+    Kodi, Plex/Jellyfin/Emby, any Xtream Codes app (iptv/sharing.py).
+
+    OFF by default. The page edits the switches; the server follows on OK
+    (the Play tab's reload_config applies it). The status and the list of
+    streams sent through this PC come from the RUNNING server, read here on
+    a timer — never from a worker thread."""
+
+    wants_manager = True
+
+    def __init__(self, config: DeeptorrentConfig, parent: Optional[QWidget] = None,
+                 manager=None, source_id: str = "") -> None:
+        super().__init__(config, "IPTV — Network Sharing", parent)
+        self._manager = manager
+        cfg = config.iptv
+        self._timer = QTimer(self)
+        self._timer.setInterval(2000)
+        self._timer.timeout.connect(self._refresh_status)
+
+        box = QGroupBox(tr('Network Sharing'))
+        bl = QVBoxLayout(box)
+        self.enabled = QCheckBox(tr('Share the Play tab’s lists with players on this network'))
+        self.enabled.setChecked(bool(getattr(cfg, "share_enabled", False)))
+        bl.addWidget(self.enabled)
+        bl.addWidget(_make_hint(tr(
+            "Other devices on this network can then see the channel list and play it. "
+            "It stays on wherever this PC goes — turn it off before joining a network "
+            "you do not trust.")))
+        form = QFormLayout()
+        self.port = QSpinBox()
+        self.port.setRange(1024, 65535)
+        self.port.setValue(int(getattr(cfg, "share_port", 5005) or 5005))
+        form.addRow(tr('Port:'), self.port)
+        creds = QHBoxLayout()
+        self.username = QLineEdit(str(getattr(cfg, "share_username", "") or ""))
+        self.username.setMaximumWidth(140)
+        self.password = QLineEdit(str(getattr(cfg, "share_password", "") or ""))
+        self.password.setEchoMode(QLineEdit.Password)
+        self.new_login = QPushButton(tr('New login'))
+        self.new_login.setToolTip(tr('Makes a new login for players. Players set up with the old one must be set up again.'))
+        self.new_login.clicked.connect(self._generate_login)
+        creds.addWidget(self.username)
+        creds.addWidget(self.password)
+        creds.addWidget(self.new_login)
+        form.addRow(tr('Login for players:'), creds)
+        self.discovery = QCheckBox(tr('Answer discovery'))
+        self.discovery.setToolTip(tr('Plex, Jellyfin, Emby and Kodi find this PC by themselves.'))
+        self.discovery.setChecked(bool(getattr(cfg, "share_discovery", True)))
+        form.addRow("", self.discovery)
+        self.proxy_mode = QComboBox()
+        self._modes = ["auto", "always", "never"]
+        self.proxy_mode.addItems([
+            tr('Send through this PC only what a TV cannot play by itself'),
+            tr('Send everything through this PC'),
+            tr('Only hand out addresses — nothing flows through this PC')])
+        mode = str(getattr(cfg, "share_proxy_mode", "auto") or "auto")
+        self.proxy_mode.setCurrentIndex(self._modes.index(mode) if mode in self._modes else 0)
+        form.addRow(tr('Streams:'), self.proxy_mode)
+        form.addRow("", _make_hint(tr(
+            "An address handed to a player is the provider’s own — for a paid list it "
+            "includes that login. A stream sent through this PC keeps it here; its "
+            "video then flows through this PC.")))
+        self.max_streams = QSpinBox()
+        self.max_streams.setRange(1, 32)
+        self.max_streams.setValue(int(getattr(cfg, "share_max_streams", 4) or 4))
+        self.max_streams.setSuffix(" " + tr('streams'))
+        form.addRow(tr('At most through this PC at once:'), self.max_streams)
+        self.networks = QLineEdit(str(getattr(cfg, "share_allowed_networks", "") or ""))
+        self.networks.setPlaceholderText(tr('private networks only'))
+        form.addRow(tr('Accept players from:'), self.networks)
+        form.addRow("", _make_hint(tr(
+            "Leave empty for home and office networks only. Enter ranges such as "
+            "192.168.1.0/24, separated by commas, or any.")))
+        bl.addLayout(form)
+        self.body.addWidget(box)
+
+        status = QGroupBox(tr('Status'))
+        sl = QVBoxLayout(status)
+        self.state_lbl = _make_hint("")
+        self.state_lbl.setWordWrap(True)
+        sl.addWidget(self.state_lbl)
+        self.iptv_lbl = _make_hint("")
+        self.iptv_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.tuner_lbl = _make_hint("")
+        self.tuner_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.copy_btn = QPushButton(tr('Copy'))
+        self.copy_btn.setToolTip(tr('Copies the address and login for an IPTV app.'))
+        self.copy_btn.clicked.connect(self._copy)
+        sl.addWidget(self.iptv_lbl)
+        sl.addWidget(self.tuner_lbl)
+        sl.addWidget(self.copy_btn)
+        sl.addWidget(_make_hint(tr(
+            "Windows may ask the first time — allow DeepFlux on private networks.")))
+        sl.addWidget(_make_hint(tr('Streams sent through this PC:')))
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels([tr('Player'), tr('Channel'), tr('Since'), tr('Sent')])
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.verticalHeader().setDefaultSectionSize(20)
+        self.table.setMinimumHeight(96)
+        sl.addWidget(self.table)
+        self.stop_btn = QPushButton(tr('Stop stream'))
+        self.stop_btn.setToolTip(tr('Stops the selected stream. That player is refused for a minute.'))
+        self.stop_btn.clicked.connect(self._stop_selected)
+        sl.addWidget(self.stop_btn)
+        self.counts_lbl = _make_hint("")
+        sl.addWidget(self.counts_lbl)
+        self.body.addWidget(status)
+        self._last_copy = ("", "", "")
+        if self._manager is None:
+            self.state_lbl.setText(tr('Start the Play tab first — sharing runs on its playlist.'))
+        self._refresh_status()
+        roomy(self)
+
+    # -- editing -----------------------------------------------------------------
+    def _generate_login(self) -> None:
+        from iptv import sharing as iptv_sharing
+        username, password = iptv_sharing.generate_credentials()
+        self.username.setText(username)
+        self.password.setText(password)
+        self.enabled.setChecked(True)
+
+    def accept(self) -> None:
+        from iptv import sharing as iptv_sharing
+        cfg = self.config.iptv
+        username = self.username.text().strip()
+        password = self.password.text().strip()
+        on = self.enabled.isChecked()
+        if on and not (username and password):
+            username, password = iptv_sharing.generate_credentials()
+        if on and (iptv_sharing.credential_problem(username)
+                   or iptv_sharing.credential_problem(password, iptv_sharing.PASSWORD_MIN)):
+            QMessageBox.warning(self, tr('Network Sharing'), tr(
+                'The login needs 3–64 characters and the password 8–64, using letters, '
+                'digits and - . _ ~ only — or press “New login”.'))
+            return
+        networks = self.networks.text().strip()
+        if on and networks:
+            # No longer than the config keeps: a list cut on its way to the
+            # file would not read back — and the server then takes every
+            # private network, wider than what was meant.
+            if len(networks) > iptv_sharing.NETWORKS_MAX:
+                QMessageBox.warning(self, tr('Network Sharing'), tr(
+                    'The list of networks is too long — use fewer or shorter ranges.'))
+                self.networks.setFocus()
+                return
+            try:
+                iptv_sharing.parse_networks(networks)
+            except ValueError:
+                QMessageBox.warning(self, tr('Network Sharing'), tr(
+                    '“{text}” is not a network range. Use a form like 192.168.1.0/24, '
+                    'separated by commas, or any.').format(text=networks[:60]))
+                return
+        cfg.share_enabled = on
+        cfg.share_port = int(self.port.value())
+        cfg.share_username = username
+        cfg.share_password = password
+        cfg.share_discovery = self.discovery.isChecked()
+        cfg.share_proxy_mode = self._modes[max(0, self.proxy_mode.currentIndex())]
+        cfg.share_max_streams = int(self.max_streams.value())
+        cfg.share_allowed_networks = networks
+        # The tuner's id on the network: made once, then kept (media servers
+        # remember a tuner by it). Never made from the password.
+        if not iptv_sharing.valid_device_id(cfg.share_device_id):
+            cfg.share_device_id = iptv_sharing.make_device_id()
+        self._timer.stop()
+        super().accept()
+
+    # -- the running server ------------------------------------------------------
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._timer.start()
+        self._refresh_status()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def _refresh_status(self) -> None:
+        from iptv import sharing as iptv_sharing
+        server = iptv_sharing.current()
+        state = server.status() if server is not None else {}
+        if not state.get("running"):
+            error = str(state.get("error") or "")
+            if error == "port":
+                text = tr('The port {port} is in use by another program — pick another port.').format(
+                    port=state.get("port", ""))
+            elif error == "credentials":
+                text = tr('Turned on, but the login is incomplete — press “New login”.')
+            else:
+                text = tr('Off.')
+            self.state_lbl.setText(text)
+            self.iptv_lbl.setText("")
+            self.tuner_lbl.setText("")
+            self.table.setRowCount(0)
+            self.counts_lbl.setText("")
+            return
+        addresses = list(state.get("addresses") or []) or ["127.0.0.1"]
+        port = state.get("port", 0)
+        lines = [tr('On — players reach this PC at {address}.').format(address=addresses[0])]
+        for extra in addresses[1:]:
+            lines.append(tr('Also at {address}.').format(address=extra))
+        if state.get("ssdp"):
+            lines.append(tr('Discovery does not answer: port {port} is in use.').format(port=1900))
+        if state.get("hdhr"):
+            lines.append(tr('Discovery does not answer: port {port} is in use.').format(port=65001))
+        self.state_lbl.setText(" ".join(lines))
+        base = f"http://{addresses[0]}:{port}"
+        # What the running server goes by is what was SAVED (it follows the
+        # config) — never a half-edited field: the pair must work as shown.
+        login = str(getattr(self.config.iptv, "share_username", "") or "")
+        secret = str(getattr(self.config.iptv, "share_password", "") or "")
+        self.iptv_lbl.setText(
+            tr('On an IPTV app (Xtream Codes):') + "\n"
+            + tr('Server: {url}').format(url=base) + "\n"
+            + tr('Login: {text}').format(text=login) + "\n"
+            + tr('Password: {text}').format(text=secret))
+        self.tuner_lbl.setText(
+            tr('On a media server (Plex, Jellyfin, Emby):') + "\n"
+            + tr('Tuner: {url}').format(url=base) + "\n"
+            + tr('Guide: {url}').format(url=base + "/epg.xml"))
+        self._last_copy = (base, login, secret)
+        rows = server.sessions()
+        selected = self._selected_stream()
+        self.table.setRowCount(len(rows))
+        for row, stream in enumerate(rows):
+            values = (stream["ip"], stream["name"],
+                      time.strftime("%H:%M:%S", time.localtime(stream["started"])),
+                      tr('{n} MB').format(n=f"{stream['bytes'] / 1048576:.1f}"))
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if col == 1:
+                    item.setData(Qt.UserRole, (stream["ip"], stream["sid"]))
+                self.table.setItem(row, col, item)
+            if selected == (stream["ip"], stream["sid"]):
+                self.table.selectRow(row)
+        self.counts_lbl.setText(tr('Addresses handed out: {n} · Refused: {n2}').format(
+            n=state.get("handouts", 0), n2=state.get("refused", 0)))
+
+    def _selected_stream(self):
+        row = self.table.currentRow()
+        item = self.table.item(row, 1) if row >= 0 else None
+        return item.data(Qt.UserRole) if item is not None else None
+
+    def _stop_selected(self) -> None:
+        from iptv import sharing as iptv_sharing
+        chosen = self._selected_stream()
+        server = iptv_sharing.current()
+        if chosen and server is not None:
+            server.kill(chosen[0], chosen[1])
+        self._refresh_status()
+
+    def _copy(self) -> None:
+        base, username, password = self._last_copy
+        if base:
+            QApplication.clipboard().setText(
+                f"{base}\n{username}\n{password}")
+
+
 IPTV_SETTINGS_PAGES = [
     ("IPTV Playlist Sources…", IPTVSourcesDialog),
+    ("Stream Check…", IPTVStreamCheckDialog),
+    ("Guide Mapping…", IPTVGuideMappingDialog),
+    ("Network Sharing…", IPTVNetworkSharingDialog),
     ("Artwork, Metadata && Cache…", IPTVMetadataDialog),
     ("Subtitles && Languages…", IPTVSubtitlesDialog),
     ("Playback && Video Settings…", IPTVPlaybackDialog),

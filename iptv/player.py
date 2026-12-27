@@ -30,6 +30,8 @@ import os
 import sys
 from typing import Any, Callable, Dict, List, Optional
 
+from .health import DEFAULT_USER_AGENT
+
 logger = logging.getLogger(__name__)
 
 
@@ -403,26 +405,17 @@ class MpvBackend(PlayerBackend):
                 self.on_error("Playback backend unavailable")
             return
         try:
-            if headers:
-                # Pass all headers through http-header-fields; also set the
-                # dedicated UA/referrer options mpv uses for its own requests.
-                fields = [f"{k}: {v}" for k, v in headers.items() if v]
-                if fields:
-                    self._mpv["http-header-fields"] = fields
-                ua = headers.get("User-Agent", "")
-                ref = headers.get("Referer", "")
-                if ua:
-                    self._mpv["user-agent"] = ua
-                if ref:
-                    self._mpv["referrer"] = ref
-            else:
-                # These are runtime OPTIONS that survive loadfile — playing
-                # a plain item after a Referer-carrying one leaked the old
-                # Referer/UA to the new CDN (hotlink-protected CDNs then
-                # 403'd an innocent request). Reset them (2026-09-15).
-                self._mpv["http-header-fields"] = []
-                self._mpv["user-agent"] = ""
-                self._mpv["referrer"] = ""
+            # These are runtime OPTIONS that survive loadfile — a UA or a
+            # Referer left by the previous stream would go to the next one's
+            # CDN (hotlink-protected CDNs then 403 an innocent request). So
+            # every play sets all three, "nothing" included (2026-09-15 for
+            # a plain stream, 2026-12-27 for one that names other headers only).
+            headers = headers or {}
+            # Every header goes through http-header-fields; the dedicated
+            # UA/referrer options cover mpv's own requests.
+            self._mpv["http-header-fields"] = [f"{k}: {v}" for k, v in headers.items() if v]
+            self._mpv["user-agent"] = headers.get("User-Agent", "")
+            self._mpv["referrer"] = headers.get("Referer", "")
             self._mpv.play(url)
             if self.on_state:
                 self.on_state("playing")
@@ -823,10 +816,11 @@ class LibVLCBackend(PlayerBackend):
             # are ignored). Without it, hotlink-protected CDNs behind
             # Cloudflare 403 the stream (same failure the mpv backend guards
             # against; see MpvBackend.play).
-            if headers:
-                ua = headers.get("User-Agent", "")
-                if ua:
-                    self._instance.set_user_agent("DeepFlux-IPTV", ua)
+            # The User-Agent is an INSTANCE option: one set for a stream stays
+            # for the next — so every play sets it, the default when the
+            # stream names none.
+            self._instance.set_user_agent(
+                "DeepFlux-IPTV", (headers or {}).get("User-Agent") or DEFAULT_USER_AGENT)
             self._media = self._instance.media_new(url)
             ref = (headers or {}).get("Referer", "")
             if ref:

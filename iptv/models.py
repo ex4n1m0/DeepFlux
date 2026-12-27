@@ -132,6 +132,12 @@ class PlaylistSource:
     # section. Beats both the heuristics and local_folder's local_section
     # stamp — explicit user intent wins.
     content_type: str = "auto"  # "auto" | "live" | "vod"
+    # Hide patterns — a VIEW rule (iptv.visibility), never applied to the
+    # playlist itself: entries whose group / name matches are left out of the
+    # Play tab's lists, counts and search; favorites stay visible. Patterns
+    # are separated by commas, semicolons or new lines.
+    exclude_groups: str = ""
+    exclude_names: str = ""
     # Populated after a successful load:
     url_tvg: str = ""  # XMLTV EPG url declared by the playlist
 

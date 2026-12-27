@@ -27,7 +27,7 @@ _config_write_lock = threading.Lock()
 # telemetry ping and future callers share one source; the user-facing literals
 # (window title, User Guide, installer.iss) are bumped by hand on release —
 # see the version-bump checklist in AGENTS.md.
-APP_VERSION = "10.0"
+APP_VERSION = "10.1"
 
 
 # Since 3.5.2 a SET of shared keys ships in the setup file so the app works
@@ -518,6 +518,11 @@ class IPTVSourceConfig:
     content_type: str = "auto"     # "auto" | "live" | "vod" — force the whole
                                    # playlist into that section (user override
                                    # for providers where heuristics guess wrong)
+    # Hide patterns (a view rule, never applied to the playlist): entries
+    # whose group / name matches are left out of the Play tab's lists, counts
+    # and search; favorites stay visible. Comma/semicolon/new-line separated.
+    exclude_groups: str = ""
+    exclude_names: str = ""
 
 
 @dataclass
@@ -599,6 +604,19 @@ class IPTVConfig:
     preferred_player: str = "mpv"   # "mpv" | "vlc"
     enable_epg: bool = True
     auto_try_next_source: bool = False
+    # -- LAN sharing (iptv/sharing.py). OFF by default: the one feature
+    # that listens beyond this PC. Every share_* field is denied to the
+    # agent (agent/tools.py::_SETTINGS_DENY_PATHS) — a prompt injection must
+    # never open a port or widen who may use it.
+    share_enabled: bool = False
+    share_port: int = 5005
+    share_username: str = ""       # this app's own login for players — never a provider's
+    share_password: str = ""       # (generated on the settings page when empty)
+    share_max_streams: int = 4     # streams sent THROUGH this PC at once
+    share_proxy_mode: str = "auto"  # "auto" (only what a TV can't play alone) | "always" | "never"
+    share_discovery: bool = True   # answer SSDP / HDHomeRun discovery
+    share_allowed_networks: str = ""  # "" = private networks only; "any"; else CIDRs, comma-separated
+    share_device_id: str = ""       # the tuner's id on the network (8 hex), made by the settings page
     # While a stream is playing, cap torrent rates so the video doesn't starve.
     throttle_torrents: bool = True
     throttle_download_kb: int = 4096   # KB/s while playing (only lowers, never raises)
@@ -676,6 +694,22 @@ class UpdaterConfig:
     check_enabled: bool = True
     skip_version: str = ""    # version the user dismissed with "Skip this version"
     last_check: float = 0.0   # epoch of the last feed probe; 0 = never
+
+
+def _cfg_int(value: object, default: int, low: int, high: int) -> int:
+    """An int out of the config file that never raises: an empty, damaged
+    or out-of-range entry reads as the default, clamped to its range."""
+    try:
+        number = int(value) if not isinstance(value, bool) else default
+    except (TypeError, ValueError, OverflowError):
+        number = default
+    return max(low, min(high, number))
+
+
+def _cfg_device_id(value: object) -> str:
+    """A sharing device id as the config holds it: 8 hex digits, or ''."""
+    text = str(value or "").strip().upper()
+    return text if len(text) == 8 and all(ch in "0123456789ABCDEF" for ch in text) else ""
 
 
 def _gpu_pref_of(browser: dict) -> str:
@@ -785,6 +819,10 @@ class DeeptorrentConfig:
     # whitelist only iterates section dataclasses, so the UI language stays
     # user-controlled like the rest of the ui_* state fields.
     ui_language: str = "en"
+    # Order of the Play tab's channel lists: "" = as the provider lists
+    # them, "chno" = by channel number, "name" = A to Z (iptv.visibility).
+    # Top-level like ui_language: a view choice the agent cannot switch.
+    ui_iptv_sort: str = ""
     # UI font size ("micro" | "small" | "medium" | "large") — scales the app
     # font and every stylesheet font-size (gui/fonts.set_font_scale/
     # scale_qss); applied once at startup, takes effect next launch.
@@ -1205,6 +1243,17 @@ class DeeptorrentConfig:
                 preferred_player=data.get("iptv", {}).get("preferred_player", "mpv"),
                 enable_epg=data.get("iptv", {}).get("enable_epg", True),
                 auto_try_next_source=data.get("iptv", {}).get("auto_try_next_source", False),
+                share_enabled=bool(data.get("iptv", {}).get("share_enabled", False)),
+                share_port=_cfg_int(data.get("iptv", {}).get("share_port", 5005) or 5005, 5005, 1024, 65535),
+                share_username=str(data.get("iptv", {}).get("share_username", "") or "")[:64],
+                share_password=str(data.get("iptv", {}).get("share_password", "") or "")[:128],
+                share_max_streams=_cfg_int(data.get("iptv", {}).get("share_max_streams", 4) or 4, 4, 1, 32),
+                share_proxy_mode=(lambda v: v if v in ("auto", "always", "never") else "auto")(
+                    str(data.get("iptv", {}).get("share_proxy_mode", "auto") or "auto")),
+                share_discovery=bool(data.get("iptv", {}).get("share_discovery", True)),
+                share_allowed_networks=str(
+                    data.get("iptv", {}).get("share_allowed_networks", "") or "")[:400],
+                share_device_id=_cfg_device_id(data.get("iptv", {}).get("share_device_id", "")),
                 throttle_torrents=data.get("iptv", {}).get("throttle_torrents", True),
                 throttle_download_kb=data.get("iptv", {}).get("throttle_download_kb", 4096),
                 throttle_upload_kb=data.get("iptv", {}).get("throttle_upload_kb", 512),
@@ -1294,6 +1343,9 @@ class DeeptorrentConfig:
             ui_language=(data.get("ui_language") or "en")
             if (data.get("ui_language") or "en") in ("en", "zh")
             else "en",
+            ui_iptv_sort=(data.get("ui_iptv_sort") or "")
+            if (data.get("ui_iptv_sort") or "") in ("", "chno", "name")
+            else "",
             ui_font_size=(data.get("ui_font_size") or "small")
             if (data.get("ui_font_size") or "small")
             in ("micro", "small", "medium", "large")

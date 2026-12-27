@@ -31,7 +31,7 @@ import threading
 import time
 import zlib
 from collections import OrderedDict, deque
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import (Qt, QPoint, QTimer, QUrl, Signal, QObject, QSize,
                             QRect, QEvent)
@@ -55,6 +55,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QDialog,
+    QInputDialog,
     QMenu,
     QMessageBox,
     QPlainTextEdit,
@@ -79,7 +80,7 @@ from PySide6.QtWidgets import (
 
 from config import APP_VERSION, DeeptorrentConfig, IPTVSourceConfig
 from iptv.artwork import PRIORITY_PREFETCH, PRIORITY_VISIBLE
-from iptv.manager import IPTVManager
+from iptv.manager import IPTVManager, entry_in
 from iptv.metadata import (
     cjk_fraction,
     extract_year,
@@ -102,6 +103,8 @@ from gui.multiview import (
 from dlmgr.ffmpeg import (
     StreamRecorder, find_ffmpeg, is_network_stream_url, redact_recording_error,
 )
+from iptv import health as iptv_health
+from iptv import visibility as iptv_visibility
 from gui.responsive import OverflowRow, ResponsiveRow, shrink_label
 from gui.window_sizing import roomy
 from gui.i18n import tr
@@ -201,6 +204,8 @@ class _IPTVSignals(QObject):
     player_state = Signal(str)
     player_position = Signal(float, float)
     player_error = Signal(str)
+    auto_refresh_done = Signal(bool, object)   # (ok, Playlist) — per-source auto refresh
+    source_refreshed = Signal(object)  # (ok, Playlist) — a session refusal refreshed the source
 
 
 # ---------------------------------------------------------------------------
@@ -232,6 +237,8 @@ class PlayerWidget(QWidget):
     sig_recording_status = Signal(str, str)  # worker-safe recorder status
     sig_compact = Signal(bool)  # compact always-on-top host; never reparents surface
     sig_streams_closed = Signal()  # force-stop released every provider stream
+    sig_feeds = Signal(object)  # (generation, alternates) — worker -> GUI (iptv.alternates)
+    feed_switched = Signal(str, str)  # (source label, how it is the same channel)
 
     # Seconds the rewind/forward buttons (and ←/→ keys) jump.
     SKIP_SECONDS = 10
@@ -276,6 +283,25 @@ class PlayerWidget(QWidget):
         self._retry_count = 0
         self._retry_scheduled_for: Optional[tuple[int, int]] = None
         self._error_retry_pending = False  # compatibility/readability mirror
+        # Alternate addresses of the channel on show (iptv.alternates). The
+        # lookup runs off the GUI thread; ``_feed`` is the address in use
+        # (None = the item's own) — a per-playback override that is never
+        # written into the item, so the playlist and its cache keep what
+        # they hold. Only live channels have alternates.
+        self._feed: Optional[Any] = None
+        self._feeds: List[Any] = []            # alternates not tried yet, best first
+        self._feeds_ready = False              # the lookup answered for this playback
+        self._feeds_started = -1               # generation the lookup was started for
+        self._feeds_tried: set = set()         # addresses opened in this playback
+        self._feeds_wait: Optional[tuple] = None   # a failure waiting for the answer
+        self._final_error = ""                 # what to show when no address is left
+        # A session refusal (HTTP 401/403/407/458): the tab may refresh the
+        # source's playlist once per playback and replay the channel.
+        self._session_refreshed = False
+        self._session_refresh_fn: Optional[Callable[[Any], bool]] = None
+        self._session_refresh_last: Dict[str, float] = {}   # source id -> when it was last reloaded this way
+        self._session_refresh_feed: Any = None              # the address in use when that was asked for
+        self.sig_feeds.connect(self._on_feeds)
         self._last_position = 0.0
         self._last_duration = 0.0
         self._pending_resume = 0.0
@@ -579,9 +605,24 @@ class PlayerWidget(QWidget):
         )
         self.err_stop_all_btn.clicked.connect(self.force_stop_all_streams)
         self.err_stop_all_btn.hide()
+        # Shown when the channel has another address to try (iptv.alternates):
+        # the same channel from another loaded source, or a second listing.
+        self.err_next_feed_btn = QPushButton(tr('⇄ Try another feed'))
+        self.err_next_feed_btn.setToolTip(tr(
+            'Open the same channel from another of your sources (or another '
+            'listing of it). Shown when one is available.'))
+        self.err_next_feed_btn.setStyleSheet(scale_qss(
+            "QPushButton { background-color: #2a7abf; color: white; "
+            "border: none; border-radius: 6px; padding: 8px 24px; "
+            "font-size: 21px; font-weight: bold; }\n"
+            "QPushButton:hover { background-color: #e67e22; }")
+        )
+        self.err_next_feed_btn.clicked.connect(self._try_next_feed)
+        self.err_next_feed_btn.hide()
         err_buttons = QHBoxLayout()
         err_buttons.addStretch(1)
         err_buttons.addWidget(self.retry_btn)
+        err_buttons.addWidget(self.err_next_feed_btn)
         err_buttons.addWidget(self.err_stop_all_btn)
         err_buttons.addStretch(1)
         el.addLayout(err_buttons)
@@ -999,6 +1040,8 @@ class PlayerWidget(QWidget):
     _RETRY_INTERVAL = 10  # seconds between stuck-loading retry attempts
     _ERROR_RETRY_INTERVAL = 1.0  # seconds between error retry attempts
     _MAX_RETRIES = 5      # total attempts before giving up
+    # Seconds between two session refusals that may reload the SAME source.
+    SESSION_REFRESH_COOLDOWN = 60.0
 
     def play(self, item: Any, allow_milkdrop: bool = True) -> None:
         # Background music yields to real media (owner 2026-11-18): the
@@ -1052,6 +1095,17 @@ class PlayerWidget(QWidget):
         self._current_item = item
         self._last_position = 0.0
         self._last_duration = 0.0
+        # Alternate feeds start over with every new play: the item's own
+        # address first (iptv.alternates).
+        self._feed = None
+        self._feeds = []
+        self._feeds_ready = False
+        self._feeds_wait = None
+        self._feeds_tried = {getattr(item, "url", "") or ""}
+        self._session_refreshed = False
+        self.err_next_feed_btn.hide()
+        if self._config.iptv.auto_try_next_source and self._feeds_may_apply(item):
+            self._lookup_feeds()       # ready before the retries run out, usually
         self._pending_resume = self._manager.resume_position(item)
         self._resume_applied = False
         self._watched_marked = False
@@ -1105,7 +1159,7 @@ class PlayerWidget(QWidget):
         if hasattr(item, "tvg_id") and not is_local:
             try:
                 now = _fmt_now_title(self._manager.epg_now_next_for(
-                    getattr(item, "tvg_id", ""), name))
+                    getattr(item, "tvg_id", ""), name, item))
             except Exception:
                 now = ""  # defensive: mocked/broken managers in tests
             if now:
@@ -1179,7 +1233,14 @@ class PlayerWidget(QWidget):
             logger.debug("window title update failed", exc_info=True)
 
     def _playback_headers(self, item: Any) -> Dict[str, str]:
-        return build_playback_headers(item, self._manager.active_source())
+        """The headers of the item's OWN source — not whichever source is
+        active (a channel of another source used to be sent that one's)."""
+        from iptv import alternates
+        try:
+            src = alternates.source_of(self._manager, item)
+        except Exception:
+            src = None
+        return build_playback_headers(item, src)
 
     def _start_playback(self, generation: Optional[int] = None) -> None:
         """Start one uniquely numbered backend attempt for this generation."""
@@ -1192,17 +1253,32 @@ class PlayerWidget(QWidget):
         self._retry_scheduled_for = None
         self._error_retry_pending = False
         self._loading_started = time.monotonic()
+        feed = self._feed
         self._backend.play(
-            getattr(item, "url", ""), headers=self._playback_headers(item))
+            feed.url if feed is not None else getattr(item, "url", ""),
+            headers=feed.headers if feed is not None else self._playback_headers(item))
         # Seat keyboard focus on the player so ←/→/Space/F work immediately —
         # in SVP out-of-process mode the video child window never takes Qt
         # focus, so nothing else would put it here (owner report 2026-11-17:
         # arrow seeking "not working on the full player").
         self.setFocus()
 
+    def _fresh_current(self) -> Any:
+        """The channel on show as its source's loaded playlist holds it NOW
+        (``IPTVManager.fresh_copy``). After a session refusal refreshed the
+        source, that is the entry with the address that came back — the
+        object on show still carries the one that was refused."""
+        item = self._current_item
+        if item is None or not getattr(item, "id", ""):
+            return item
+        try:
+            return self._manager.fresh_copy(item) or item
+        except Exception:
+            return item                # defensive: mocked managers in tests
+
     def _retry(self) -> None:
         if self._current_item:
-            self.play(self._current_item)
+            self.play(self._fresh_current())
 
     def _toggle_pause(self) -> None:
         if self._backend is None:
@@ -1288,7 +1364,10 @@ class PlayerWidget(QWidget):
             self._stop_recording()
             return
         item = self._current_item
-        url = getattr(item, "url", "") if item is not None else ""
+        # The address actually on show — another source's, when the playback
+        # switched feeds (the item's own may be the one that was refused).
+        feed = self._feed
+        url = feed.url if feed is not None else getattr(item, "url", "")
         if not self._playback_active or not is_network_stream_url(url):
             self._on_recording_status(
                 "error", "Play a network stream before starting a recording.")
@@ -1301,7 +1380,8 @@ class PlayerWidget(QWidget):
         )
         name = getattr(item, "name", "") or getattr(item, "display_name", "")
         ok, detail = self._recorder.start(
-            url, name or "IPTV Recording", self._playback_headers(item))
+            url, name or "IPTV Recording",
+            feed.headers if feed is not None else self._playback_headers(item))
         if not ok:
             self._on_recording_status("error", detail)
 
@@ -1945,6 +2025,18 @@ class PlayerWidget(QWidget):
         if self._retry_count >= self._MAX_RETRIES:
             self._retry_scheduled_for = None
             self._error_retry_pending = False
+            if (self._config.iptv.auto_try_next_source
+                    and self._feeds_may_apply(self._current_item)):
+                if not self._feeds_ready:
+                    # The lookup is still running: this failure waits for its
+                    # answer instead of showing an error that may not be due.
+                    self._feeds_wait = token
+                    self._final_error = final_error
+                    self._error_retry_pending = True
+                    self._lookup_feeds()
+                    return True
+                if self._switch_feed():
+                    return True
             self._show_error(final_error)
             return False
 
@@ -1992,6 +2084,105 @@ class PlayerWidget(QWidget):
         if token is not None:
             self._run_scheduled_retry(*token)
 
+    # -- alternate feeds (iptv.alternates) --------------------------------------
+    def _feeds_may_apply(self, item: Any) -> bool:
+        """Alternates exist for live channels only (a film from another
+        source is a different file)."""
+        try:
+            return item is not None and bool(self._manager.is_live_item(item))
+        except Exception:
+            return False      # defensive: mocked managers in tests
+
+    def _lookup_feeds(self) -> None:
+        """Find the channel's other addresses off the GUI thread (it walks
+        every loaded playlist); the answer lands in ``_on_feeds``."""
+        if (self._feeds_ready or self._current_item is None
+                or self._feeds_started == self._playback_generation):
+            return
+        item, generation = self._current_item, self._playback_generation
+        self._feeds_started = generation
+
+        def _work() -> None:
+            try:
+                from iptv import alternates
+                feeds = alternates.find_alternates(self._manager, item)
+            except Exception:
+                logger.debug("alternate feed lookup failed", exc_info=True)
+                feeds = []
+            self.sig_feeds.emit((generation, feeds))
+
+        threading.Thread(target=_work, daemon=True, name="iptv-alt-feeds").start()
+
+    def _on_feeds(self, payload: tuple) -> None:
+        generation, feeds = payload
+        if generation != self._playback_generation:
+            return                       # the user moved on meanwhile
+        self._feeds = [f for f in feeds if getattr(f, "url", "") not in self._feeds_tried]
+        self._feeds_ready = True
+        self.err_next_feed_btn.setVisible(bool(self._feeds) and not self.error_overlay.isHidden())
+        if self._feeds_wait == (generation, self._attempt_id):
+            # A failure put its error on hold for this answer.
+            self._feeds_wait = None
+            self._error_retry_pending = False
+            if not self._switch_feed():
+                self._show_error(self._final_error)
+
+    def _switch_feed(self) -> bool:
+        """Open the channel's next other address in this playback. False when
+        none is left. The item on show stays the same — only the address
+        the backend opens changes."""
+        if self._current_item is None or self._backend is None:
+            return False
+        while self._feeds:
+            feed = self._feeds.pop(0)
+            if getattr(feed, "url", "") in self._feeds_tried:
+                continue
+            self._feeds_tried.add(feed.url)
+            self._feed = feed
+            self._retry_count = 0
+            self._retry_scheduled_for = None
+            self._error_retry_pending = False
+            try:
+                # The failed attempt's connection goes first (see
+                # _run_scheduled_retry: providers count it toward the limit).
+                self._backend.stop()
+            except Exception:
+                logger.debug("stop before an alternate feed failed", exc_info=True)
+            self.error_overlay.hide()
+            self._show_loading()
+            # An address opened from here is a playback like any other: after
+            # a ⏹ (rates restored) the button on the error screen starts one
+            # without going through play(), so the torrents are capped here.
+            self._throttle_torrents()
+            self._start_playback(self._playback_generation)
+            self.feed_switched.emit(feed.label, feed.why)
+            self.err_next_feed_btn.setVisible(bool(self._feeds))
+            return True
+        self.err_next_feed_btn.hide()
+        return False
+
+    def _try_next_feed(self) -> None:
+        """The error overlay's button: the channel's next other address."""
+        if self._current_item is None:
+            return
+        if self._switch_feed():
+            return
+        self.play(self._fresh_current())   # none left: its own address once more, as loaded now
+
+    def _session_refresh_due(self, item: Any) -> bool:
+        """At most one reload of a source a minute, however many of its
+        channels answer with a refusal in between: zapping through dead ones
+        must not mean a full reload each time (for an Xtream source that is
+        the whole N+1 series pass, and a provider may ban for it)."""
+        try:
+            sid = self._manager.source_id_of(item)
+        except Exception:
+            return False
+        if not sid:
+            return False
+        return (time.monotonic() - self._session_refresh_last.get(sid, 0.0)
+                >= self.SESSION_REFRESH_COOLDOWN)
+
     def _show_error(self, msg: str) -> None:
         self._hide_loading()
         # Classify the error so the overlay can show a helpful hint.
@@ -2028,6 +2219,32 @@ class PlayerWidget(QWidget):
             title, hint = "Playback Error", \
                 _paint_text(msg) or "The stream could not be opened. Try again or pick another item."
         self.err_stop_all_btn.setVisible(limit_hit)
+        # Nothing retries from here on; and the channel's other addresses are
+        # one click away as soon as the lookup has answered (it starts now
+        # if the setting had no reason to look before).
+        self._error_retry_pending = False
+        self.err_next_feed_btn.setVisible(bool(self._feeds))
+        if not self._feeds_ready and self._feeds_may_apply(self._current_item):
+            self._lookup_feeds()
+        # A session refusal (the provider would not let this address in):
+        # the tab refreshes the source's playlist once per playback and
+        # replays the channel with the address that comes back.
+        if (_SESSION_ERROR_RE.search(msg_lower) and not self._session_refreshed
+                and self._current_item is not None
+                and self._session_refresh_due(self._current_item)):
+            self._session_refreshed = True
+            fn = self._session_refresh_fn
+            if callable(fn) and fn(self._current_item):
+                try:
+                    sid = self._manager.source_id_of(self._current_item)
+                except Exception:
+                    sid = ""
+                if sid:
+                    self._session_refresh_last[sid] = time.monotonic()
+                self._session_refresh_feed = self._feed
+                hint = hint.rstrip(".") + ". " + tr(
+                    "This source's playlist is refreshed once — the channel is "
+                    "then played again with its new address.")
         self.error_title.setText(title)
         self.error_lbl.setText(hint)
         item_name = getattr(self._current_item, "name", "") or \
@@ -2553,6 +2770,63 @@ _ROW_ROLE = Qt.UserRole + 1
 _EPG_ROLE = Qt.UserRole + 2  # per-tile "now playing" text (live channels)
 _TITLE2_ROLE = Qt.UserRole + 3  # dim second line: canonical/translated title
 
+# Stream check verdicts (iptv.health) on the tiles and rows. These say the
+# entry itself does not work — "✗ Hide dead" leaves them out and a tile
+# shows them dimmed with a mark. A server error or a connection limit is
+# usually about the moment, not the channel: those stay on show untouched.
+_DEAD_STATUSES = frozenset({
+    iptv_health.DEAD, iptv_health.MISSING, iptv_health.BLOCKED,
+    iptv_health.EMPTY, iptv_health.AUTH})
+_HEALTH_COL = 3                   # the list view's Status column
+# A session refusal in a backend error: the provider would not let this
+# ADDRESS in (credentials or token expired, a moved server). The playlist
+# refreshed once usually carries a working address — see
+# PlayerWidget._show_error and IPTVTab._refresh_source_for. The code counts
+# only as the STATUS of an answer ("HTTP 403", "Server returned 401",
+# "403 Forbidden") — never as a number that merely sits in an address the
+# message quotes ("…/403.ts", ":8080/401/…"), which says nothing about a
+# session. (``msg_lower`` is what is searched.)
+_SESSION_ERROR_RE = re.compile(
+    r"\b(?:server returned|http(?: error)?|status|error|code)\s*[:=]?\s*(401|403|407|458)\b"
+    r"|\b(401|403|407|458)\s+(?:unauthorized|forbidden|proxy)")
+
+
+def _is_picture_address(url: str) -> bool:
+    """What the “Logo…” box accepts: an http(s) address with a host, and no
+    whitespace inside. Nothing else — the tiles load logos over the network
+    (a picture on this computer would never reach them), and no other scheme
+    belongs in a lineup."""
+    url = (url or "").strip()
+    if not url or any(ch.isspace() for ch in url):
+        return False
+    if not url.lower().startswith(("http://", "https://")):
+        return False
+    from urllib.parse import urlsplit
+    try:
+        return bool(urlsplit(url).hostname)
+    except ValueError:
+        return False
+_STATUS_SHORT = {
+    "ok": "OK", "empty": "No data", "blocked": "Blocked", "auth": "Denied",
+    "limit": "Busy", "missing": "Gone", "http": "Error", "dead": "Dead",
+}
+
+
+def _health_text(row: Optional[dict]) -> str:
+    """The Status column's text for one verdict ("—" = not checked)."""
+    if not row:
+        return ""
+    status = str(row.get("status") or "")
+    if status in (iptv_health.OK, iptv_health.DEAD, iptv_health.EMPTY,
+                  iptv_health.BLOCKED, iptv_health.AUTH, iptv_health.MISSING):
+        return _STATUS_SHORT.get(status, status)
+    if status == iptv_health.LIMIT:
+        return _STATUS_SHORT["limit"]
+    if status == iptv_health.HTTP:
+        http = row.get("http")
+        return f"Error {http}" if http else _STATUS_SHORT["http"]
+    return ""
+
 # Tiles fetched ahead of/behind the viewport so scrolling rarely shows a
 # placeholder, and the ceiling on outstanding prefetch downloads that keeps a
 # fast scroll from starving the tiles actually on screen. 120 (was 250) per
@@ -2712,7 +2986,13 @@ class PosterDelegate(QStyledItemDelegate):
         title2 = index.data(_TITLE2_ROLE) or ""
         # Selected titles follow the app-wide text theme; unselected stays the
         # deliberate dim grey (painted secondary, like the EPG line below).
-        painter.setPen(text_color() if selected else QColor(200, 211, 224))
+        # A tile whose stream the last check found dead is dimmer still and
+        # carries a mark — looked up for the tiles being PAINTED only, so a
+        # 78k-row section costs nothing extra.
+        dead = self._is_dead(index)
+        painter.setPen(text_color() if selected
+                       else QColor(128, 138, 150) if dead
+                       else QColor(200, 211, 224))
         if epg or title2:
             fm = QFontMetrics(option.font)
             line_h = fm.height()
@@ -2735,7 +3015,36 @@ class PosterDelegate(QStyledItemDelegate):
         loading = self._is_loading(index)
         self._paint_buttons(painter, icon_rect, selected, hovered, playing,
                             loading)
+        if dead:
+            self._paint_dead_mark(painter, icon_rect)
         painter.restore()
+
+    def _is_dead(self, index) -> bool:
+        """True when the last stream check found this entry's stream dead."""
+        grid = self.parent()
+        it = index.data(Qt.UserRole)
+        if grid is None or it is None:
+            return False
+        try:
+            row = grid._manager.item_health(it)
+        except Exception:
+            return False
+        return bool(row) and row.get("status") in _DEAD_STATUSES
+
+    @staticmethod
+    def _paint_dead_mark(painter: QPainter, icon_rect: QRect) -> None:
+        """A small red ✗ in the poster's bottom corner."""
+        d = max(14, min(22, icon_rect.height() // 12))
+        r = QRect(icon_rect.right() - d - 5, icon_rect.bottom() - d - 5, d, d)
+        painter.setPen(QPen(QColor(0, 0, 0, 120), 1))
+        painter.setBrush(QColor(176, 46, 46, 225))
+        painter.drawEllipse(r)
+        painter.setPen(QColor(255, 255, 255))
+        f = painter.font()
+        f.setBold(True)
+        f.setPointSize(max(8, d // 2))
+        painter.setFont(f)
+        painter.drawText(r, Qt.AlignCenter, "✗")
 
     def _is_playing(self, index) -> bool:
         """True if the item at ``index`` is the one currently playing."""
@@ -2825,6 +3134,7 @@ class ContentGrid(QListWidget):
     itemActivated = Signal(object)  # double click / context Play -> play it
     itemSelected = Signal(object)   # single click -> show the info panel
     download_requested = Signal(object)  # context Download -> VOD download
+    favorite_toggled = Signal(object)    # context Favorites -> the tab re-checks its view rules
     # (built, total) rows while a chunked set_items populates — feeds the
     # tab's "Building grid i/N" progress stage.
     grid_progress = Signal(int, int)
@@ -3283,7 +3593,7 @@ class ContentGrid(QListWidget):
             if not full and li.data(_EPG_ROLE):
                 continue
             nn = self._manager.epg_now_next_for(getattr(it, "tvg_id", ""),
-                                                getattr(it, "name", ""))
+                                                getattr(it, "name", ""), it)
             if not isinstance(nn, dict):
                 continue  # defensive: mocked/broken managers return junk
             text = _fmt_now_title(nn)
@@ -3379,6 +3689,10 @@ class ContentGrid(QListWidget):
         tiles = self._logo_pending.pop(id(item), [])
         if not url or url in self._failed_urls:
             return  # nothing matched (or the fallback is dead too) — keep the initials tile
+        if getattr(item, "logo_override", ""):
+            # A logo the user chose by hand is not replaced by a resolved one
+            # (the tile shows item.logo, which is the chosen one).
+            return
         if isinstance(item, Channel):
             item.logo = url
         else:
@@ -3456,6 +3770,8 @@ class ContentGrid(QListWidget):
             it = li.data(Qt.UserRole)
             if it is None or id(it) in self._logo_tried:
                 continue
+            if getattr(it, "logo_override", ""):
+                continue        # the user chose this one: it is not swapped for a resolved logo
             self._logo_tried.add(id(it))
             self._logo_pending.setdefault(id(it), []).append(li)
             if isinstance(it, Channel):
@@ -3539,6 +3855,7 @@ class ContentGrid(QListWidget):
         elif chosen == act_fav:
             self._manager.toggle_favorite(it)
             self.viewport().update()
+            self.favorite_toggled.emit(it)
         elif act_dl is not None and chosen == act_dl:
             self.download_requested.emit(it)
 
@@ -3644,15 +3961,19 @@ class ContentList(QTableWidget):
 
     itemActivated = Signal(object)
     download_requested = Signal(object)  # context Download -> VOD download
+    favorite_toggled = Signal(object)    # context Favorites -> the tab re-checks its view rules
 
     def __init__(self, manager: IPTVManager, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._manager = manager
-        self.setColumnCount(3)
-        self.setHorizontalHeaderLabels([tr('Name'), tr('Category'), tr('Now Playing')])
+        self.setColumnCount(4)
+        self.setHorizontalHeaderLabels([tr('Name'), tr('Category'), tr('Now Playing'), tr('Status')])
         self.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        # The Status column is fitted exactly like the Category column: only
+        # once the build has ended (see set_items / _populate_step).
+        self.horizontalHeader().setSectionResizeMode(_HEALTH_COL, QHeaderView.ResizeToContents)
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setAlternatingRowColors(True)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -3684,8 +4005,10 @@ class ContentList(QTableWidget):
     def set_items(self, items: List[Any]) -> None:
         self._items = items
         self._populate_timer.stop()
-        # Fit-to-content stays OFF until the build ends — see _populate_step.
+        # Fit-to-content stays OFF until the build ends — see _populate_step
+        # (for the Status column too: it is fitted the same way).
         self.horizontalHeader().setSectionResizeMode(1, QHeaderView.Interactive)
+        self.horizontalHeader().setSectionResizeMode(_HEALTH_COL, QHeaderView.Interactive)
         self.setRowCount(len(items))
         self._populate_pos = 0
         self._populate_total = len(items)
@@ -3719,12 +4042,39 @@ class ContentList(QTableWidget):
             self.setItem(r, 0, QTableWidgetItem(_paint_text(name)))
             self.setItem(r, 1, QTableWidgetItem(_paint_text(getattr(it, "group", ""))))
             self.setItem(r, 2, QTableWidgetItem(""))
+            # The last stream check's verdict — two dict lookups, like the
+            # grid's painter, never a database read.
+            self.setItem(r, _HEALTH_COL,
+                         self._health_item(_health_text(self._manager.item_health(it))))
             self.item(r, 0).setData(Qt.UserRole, it)
         self._populate_pos = end
         if end >= self._populate_total:
             self._populate_timer.stop()
             self.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+            self.horizontalHeader().setSectionResizeMode(_HEALTH_COL, QHeaderView.ResizeToContents)
             self._refresh_visible_epg()
+
+    @staticmethod
+    def _health_item(text: str) -> QTableWidgetItem:
+        """A Status cell: problems red, a connection limit amber, OK plain."""
+        cell = QTableWidgetItem(text)
+        if text in ("Dead", "Gone", "Blocked", "No data", "Denied") or text.startswith("Error"):
+            cell.setForeground(QColor(232, 112, 96))
+        elif text == "Busy":
+            cell.setForeground(QColor(226, 168, 74))
+        return cell
+
+    def refresh_health(self) -> None:
+        """Re-read the Status column of the rows built so far — after a
+        stream check. Only a cell whose text changed is rewritten."""
+        for r in range(self._populate_pos):
+            cell = self.item(r, _HEALTH_COL)
+            if cell is None:
+                break
+            text = _health_text(self._manager.item_health(self._items[r]))
+            if cell.text() != text:
+                self.setItem(r, _HEALTH_COL, self._health_item(text))
+        self.viewport().update()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -3761,7 +4111,7 @@ class ContentList(QTableWidget):
                 continue
             it = name_item.data(Qt.UserRole)
             if isinstance(it, Channel) and (it.tvg_id or it.name):
-                now = _fmt_now_title(self._manager.epg_now_next_for(it.tvg_id, it.name))
+                now = _fmt_now_title(self._manager.epg_now_next_for(it.tvg_id, it.name, it))
                 if now != now_item.text():
                     # An empty answer clears too (the grid's rule): a programme
                     # that ended used to leave its old "Now: …" on the row.
@@ -3793,6 +4143,7 @@ class ContentList(QTableWidget):
             self.itemActivated.emit(it)
         elif chosen == act_fav:
             self._manager.toggle_favorite(it)
+            self.favorite_toggled.emit(it)
         elif act_dl is not None and chosen == act_dl:
             self.download_requested.emit(it)
 
@@ -3999,6 +4350,8 @@ class DetailPanel(QScrollArea):
     sig_thumb = Signal(str, object)      # (url, path) — candidate thumbnail, worker -> GUI
     sig_translated = Signal(str)         # (translation, "" = failed) — worker -> GUI
     sig_still = Signal(str, object)      # (url, path) — the secondary picture, worker -> GUI
+    guide_changed = Signal()             # a channel's guide mapping changed — tiles repaint
+    logo_changed = Signal(object)        # (item) — the channel's chosen logo changed
     closed = Signal()                    # user clicked the close button
 
     def __init__(self, manager: IPTVManager, parent: Optional[QWidget] = None,
@@ -4124,6 +4477,25 @@ class DetailPanel(QScrollArea):
         self.translate_btn.setStyleSheet(_action_qss)
         self.translate_btn.clicked.connect(self._on_translate_clicked)
         self.actions.add(self.translate_btn)
+        # Guide fix (live channels): pick the guide channel whose schedule
+        # this one shows. Hidden for everything but a live channel.
+        self.guide_btn = QPushButton(tr('📋 Fix guide…'))
+        self.guide_btn.setToolTip(tr('Pick the guide channel whose schedule this channel shows'))
+        self.guide_btn.setCursor(Qt.PointingHandCursor)
+        self.guide_btn.setStyleSheet(_action_qss)
+        self.guide_btn.clicked.connect(self._on_fix_guide)
+        self.actions.add(self.guide_btn)
+        self.guide_btn.hide()
+        # Channel logo (live channels): a picture the user chooses. Stored
+        # as a user override; it wins over the playlist's logo and over the
+        # logos the grid resolves by name.
+        self.logo_btn = QPushButton(tr('🖼 Logo…'))
+        self.logo_btn.setToolTip(tr('Show another picture for this channel (a picture address)'))
+        self.logo_btn.setCursor(Qt.PointingHandCursor)
+        self.logo_btn.setStyleSheet(_action_qss)
+        self.logo_btn.clicked.connect(self._on_pick_logo)
+        self.actions.add(self.logo_btn)
+        self.logo_btn.hide()
 
         # Canonical/translated title line (secondary to the 27px bold title:
         # same themed color, smaller size + normal weight — the EPG-line
@@ -4268,6 +4640,8 @@ class DetailPanel(QScrollArea):
         # Play needs something to open: movies and VOD rows carry a url, a
         # series has none until an episode is picked from the list below.
         self.play_btn.setVisible(bool(getattr(item, "url", "")))
+        self.guide_btn.hide()     # live channels only (_show_channel)
+        self.logo_btn.hide()      # live channels only (_show_channel)
         self.subtitle.setText(_clip_text(
             getattr(item, "display_title", "")
             or getattr(item, "original_title", ""), 200))
@@ -4349,7 +4723,7 @@ class DetailPanel(QScrollArea):
         fix). Shows Now (with elapsed %), Next, and the next 24 h schedule."""
         self.title.setText(_paint_text(ch.display_name))
         guide = self._manager.epg_guide_for(getattr(ch, "tvg_id", ""),
-                                            getattr(ch, "name", ""))
+                                            getattr(ch, "name", ""), item=ch)
         if not isinstance(guide, dict):
             guide = {"now_next": {}, "programmes": []}  # defensive (mocked mgr)
         nn = guide["now_next"]
@@ -4367,12 +4741,27 @@ class DetailPanel(QScrollArea):
             parts.append("Next: " + _fmt_prog(nn["next"],
                                               nn.get("next_start") or 0,
                                               nn.get("next_end") or 0))
+        rows = guide["programmes"]
+        if not parts and not rows:
+            # Nothing on: say so — a blank area under the title reads as
+            # "still loading", and "Fix guide…" is the way out.
+            if getattr(ch, "epg_channel", ""):
+                parts.append(tr('No guide data for the channel you chose — pick another with Fix guide.'))
+            else:
+                parts.append(tr('No guide data for this channel.'))
         self.meta_lbl.setText(_paint_text(ch.group) or "Live TV")
         # Channels have no catalogue identity — hide the Identify/Translate
         # lane and the subtitle line entirely for this view.
         self.identify_btn.hide()
         self.translate_btn.hide()
         self.play_btn.setVisible(bool(getattr(ch, "url", "")))
+        # The guide fix and the logo are for live streams only: recent VOD
+        # rows render through here too, and a local file has no guide.
+        is_live_stream = (
+            getattr(ch, "section", SECTION_LIVE) not in (SECTION_MOVIES, SECTION_SERIES)
+            and not (getattr(ch, "extra", None) or {}).get("local_file"))
+        self.guide_btn.setVisible(is_live_stream)
+        self.logo_btn.setVisible(is_live_stream)
         self.subtitle.setText("")
         self._identify_w.hide()
         if getattr(ch, "section", "") in (SECTION_MOVIES, SECTION_SERIES) and ch.url:
@@ -4385,7 +4774,6 @@ class DetailPanel(QScrollArea):
         else:
             self.download_btn.hide()  # live channels are endless streams
         self.synopsis.setText("\n".join(parts))
-        rows = guide["programmes"]
         self.episodes.clear()
         self._episodes = []
         if rows:
@@ -4415,6 +4803,61 @@ class DetailPanel(QScrollArea):
             self._placeholder_pm = _placeholder_pixmap(ch.display_name)
             self._set_backdrop_state("", self._placeholder_pm)
             self._scale_backdrop()
+
+    def _on_show_now(self) -> Any:
+        """The channel on show as its source's loaded playlist holds it NOW
+        (after a refresh the lists serve a new object for it). A choice made
+        here must land on that one — the tile the user looks at is it, not
+        the copy this view was filled from."""
+        ch = self._current
+        if not isinstance(ch, Channel):
+            return ch
+        try:
+            return self._manager.fresh_copy(ch) or ch
+        except Exception:
+            return ch
+
+    def _on_fix_guide(self) -> None:
+        """“Fix guide…”: pick the guide channel this channel shows the
+        schedule of (or go back to the automatic match). The choice is
+        stored as a user override, then the view redraws with its guide."""
+        ch = self._on_show_now()
+        if not isinstance(ch, Channel):
+            return
+        from .iptv_settings_dialog import GuidePickerDialog
+        dlg = GuidePickerDialog(self._manager, ch, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        if dlg.cleared:
+            self._manager.clear_epg_override(ch)
+        else:
+            self._manager.set_epg_override(ch, dlg.channel_id)
+        self.guide_changed.emit()
+        self.show_item(ch)
+
+    def _on_pick_logo(self) -> None:
+        """“Logo…”: the address of the picture this channel should show.
+        Empty goes back to the playlist's own logo."""
+        ch = self._on_show_now()
+        if not isinstance(ch, Channel):
+            return
+        url, ok = QInputDialog.getText(
+            self, tr('Channel logo'),
+            tr('Picture address for this channel (empty = the playlist’s own):'),
+            text=getattr(ch, "logo_override", "") or "")
+        if not ok:
+            return
+        url = url.strip()
+        if url and not _is_picture_address(url):
+            QMessageBox.warning(self, tr('Channel logo'), tr(
+                'That is not a picture address: use an http:// or https:// address.'))
+            return
+        if url:
+            self._manager.set_logo_override(ch, url)
+        else:
+            self._manager.clear_logo_override(ch)
+        self.logo_changed.emit(ch)
+        self.show_item(ch)
 
     def _set_backdrop_state(self, text: str = "",
                             pixmap: Optional[QPixmap] = None) -> None:
@@ -4971,6 +5414,7 @@ class IPTVTab(QWidget):
         self._signals.player_state.connect(self._on_player_state)
         self._signals.player_position.connect(self._on_player_position)
         self._signals.player_error.connect(self._on_player_error)
+        self._signals.auto_refresh_done.connect(self._on_auto_refresh_done)
 
         self._manager = IPTVManager(
             sources=[_source_from_config(s) for s in config.iptv.sources],
@@ -4993,6 +5437,11 @@ class IPTVTab(QWidget):
             enable_epg=config.iptv.enable_epg,
             xtream_series_concurrency=config.iptv.xtream_series_concurrency,
         )
+        # The list order the user picked last time (a view rule).
+        self._manager.set_sort_mode(getattr(config, "ui_iptv_sort", "") or "")
+        # LAN sharing follows the config from the start (it is off unless the
+        # user turned it on).
+        self._apply_sharing()
         # Guides go stale independently of playlist refreshes — re-fetch any
         # guide older than 6h, checked hourly.
         self._epg_refresh_timer = QTimer(self)
@@ -5000,6 +5449,15 @@ class IPTVTab(QWidget):
         self._epg_refresh_timer.timeout.connect(
             lambda: self._manager.maybe_refresh_epg())
         self._epg_refresh_timer.start()
+        # Per-source auto refresh (each source's "Auto-refresh: N min"):
+        # once a minute the manager is asked which sources are due. The
+        # check is a few dict lookups; a due source is refreshed on the
+        # manager's own worker — never on this thread.
+        self._auto_refresh_failed: Dict[str, bool] = {}   # "refresh failed" before the run
+        self._auto_refresh_timer = QTimer(self)
+        self._auto_refresh_timer.setInterval(60_000)
+        self._auto_refresh_timer.timeout.connect(self._auto_refresh_tick)
+        self._auto_refresh_timer.start()
         self._current_section = SECTION_LIVE
         self._current_category = ""
         self._current_year = ""  # set when a year node is selected
@@ -5085,6 +5543,35 @@ class IPTVTab(QWidget):
                "included). Off = search the whole playlist."))
         self._scope_btn.toggled.connect(self._on_scope_toggled)
         toolbar.addWidget(self._scope_btn)
+
+        # "✗ Hide dead": leaves out what the last stream check found dead
+        # (Play menu → Stream Check). A view filter, like the search box —
+        # the playlist itself is never touched.
+        self._hide_dead_btn = QPushButton(tr('✗ Hide dead'))
+        self._hide_dead_btn.setCheckable(True)
+        self._hide_dead_btn.setToolTip(tr(
+            "Leave out the streams the last stream check found dead, missing, "
+            "blocked or refused. Check streams in the Play menu."))
+        self._hide_dead_btn.toggled.connect(self._on_hide_dead_toggled)
+        toolbar.addWidget(self._hide_dead_btn)
+
+        # Order of the lists: as the provider lists them (default), by
+        # channel number, or A to Z. A view choice (iptv.visibility) — the
+        # playlist keeps its own order.
+        self._sort_btn = QPushButton(tr('↕ Sort'))
+        self._sort_btn.setToolTip(tr('Order of the channel list'))
+        self._sort_btn.clicked.connect(self._show_sort_menu)
+        toolbar.addWidget(self._sort_btn)
+        self._sort_menu = QMenu(self._sort_btn)
+        self._sort_actions: Dict[str, Any] = {}
+        for mode, label in (
+                (iptv_visibility.SORT_PLAYLIST, tr('Provider order')),
+                (iptv_visibility.SORT_CHNO, tr('Channel number')),
+                (iptv_visibility.SORT_NAME, tr('Name A–Z'))):
+            act = self._sort_menu.addAction(label)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _checked=False, m=mode: self._set_sort_mode(m))
+            self._sort_actions[mode] = act
         toolbar.addWidget(self._search, 1)
 
         self._view_grid_btn = QPushButton(tr('▦ Grid'))
@@ -5184,6 +5671,12 @@ class IPTVTab(QWidget):
         self._player.sig_error.connect(self._on_player_error)
         self._player.sig_playback_started.connect(self._on_playback_started)
         self._player.sig_streams_closed.connect(self._on_streams_closed)
+        # Alternate feeds (iptv.alternates): the status line names the source
+        # a switched channel now comes from, and a session refusal may have
+        # this tab refresh the source's playlist once.
+        self._player.feed_switched.connect(self._on_feed_switched)
+        self._player._session_refresh_fn = self._refresh_source_for
+        self._signals.source_refreshed.connect(self._on_source_refreshed)
         pl_layout.addWidget(self._player)
         splitter.addWidget(player_col)
 
@@ -5202,6 +5695,8 @@ class IPTVTab(QWidget):
         self._detail.artwork_found.connect(self._grid.apply_external_artwork)
         self._detail.artwork_reset.connect(self._grid.reset_tile_artwork)
         self._detail.title2_found.connect(self._grid.set_tile_title2)
+        self._detail.guide_changed.connect(self.refresh_guide)
+        self._detail.logo_changed.connect(self._on_logo_changed)
         self._detail.closed.connect(self._on_detail_closed)
         self._detail.download_requested.connect(self._on_download_requested)
         self._detail.download_season_requested.connect(self._download_season)
@@ -5266,6 +5761,12 @@ class IPTVTab(QWidget):
         self._grid.itemActivated.connect(self._on_item_activated)
         self._grid.itemSelected.connect(self._on_item_selected)
         self._list.itemActivated.connect(self._on_item_activated)
+        # A favorite is never hidden by a source's hide patterns: toggling
+        # one may change what the view lists.
+        self._grid.favorite_toggled.connect(self._on_favorite_toggled)
+        self._list.favorite_toggled.connect(self._on_favorite_toggled)
+        self._rules_version = self._manager.view_version   # nothing to catch up with
+        self._sync_sort_menu()
 
         # Narrow windows: the toolbar's button minimums sum to ~1140px, which
         # used to lock the whole window wide. Optional buttons collapse into
@@ -5273,8 +5774,9 @@ class IPTVTab(QWidget):
         # always stay on the row.
         self._toolbar_overflow = OverflowRow(self._toolbar_w, (
             self._open_file_btn, self._settings_btn, self._refresh_btn,
-            self._scope_btn, self._sidebar_btn, self._content_btn,
-            self._view_list_btn, self._view_grid_btn,
+            self._scope_btn, self._hide_dead_btn, self._sort_btn,
+            self._sidebar_btn,
+            self._content_btn, self._view_list_btn, self._view_grid_btn,
         ))
         # Live status text must not grow the window's minimum width.
         shrink_label(self._status_lbl)
@@ -5332,6 +5834,36 @@ class IPTVTab(QWidget):
             on_progress=lambda c, t: self._signals.progress.emit(c, t),
             on_done=lambda ok, pl: self._signals.load_done.emit(ok, pl),
         )
+
+    def _auto_refresh_tick(self) -> None:
+        """Once a minute: refresh the sources whose own interval has elapsed."""
+        due = self._manager.auto_refresh_due()
+        if not due:
+            return
+        # Whether each was already showing "refresh failed" — the only thing
+        # about an UNCHANGED source that the status line may still need to say.
+        self._auto_refresh_failed = {
+            s.id: bool(getattr(self._manager.playlist_for(s.id), "stale", False))
+            for s in due}
+        self._manager.auto_refresh_async(
+            due, on_done=lambda ok, pl: self._signals.auto_refresh_done.emit(ok, pl))
+
+    def _on_auto_refresh_done(self, ok: bool, pl: Any) -> None:
+        """A per-source auto refresh finished (IPTVManager.auto_refresh_async).
+
+        Quiet by design: a source whose content did not change and whose
+        "refresh failed" note did not move is left exactly as it is — grid,
+        tree AND status line (a line that rewrites itself to "Loaded N
+        entries" every hour while nothing happened reads as activity that
+        is not there). Everything else goes through the one publish path
+        every load takes."""
+        sid = pl.source_id
+        on_show = any(s.id == sid for s in self._manager.sources if s.enabled)
+        sig = getattr(pl, "signature", "")
+        if (on_show and sig and sig == self._sidebar_sigs.get(sid)
+                and bool(getattr(pl, "stale", False)) == self._auto_refresh_failed.get(sid)):
+            return
+        self._on_load_done(ok, pl)
 
     # -- signal handlers (GUI thread) ----------------------------------------
     def _on_progress(self, count: int, total) -> None:
@@ -5520,6 +6052,69 @@ class IPTVTab(QWidget):
     def _on_player_error(self, msg: str) -> None:
         self._set_status(f"Player error: {_paint_text(msg)}")
         self._grid.set_loading_item(None)
+
+    def _on_feed_switched(self, label: str, why: str) -> None:
+        """The player opened the channel's next other address (the ordinary
+        retries were spent): say where it comes from — a source name, never
+        an address."""
+        item = self._player._current_item
+        name = _paint_text(getattr(item, "display_name", "") or getattr(item, "name", "") or "")
+        self._set_status(tr('No answer from {name} — trying it via {source} ({why}).').format(
+            name=name, source=_paint_text(label), why=why))
+
+    def _refresh_source_for(self, item: Any) -> bool:
+        """The provider refused the stream as a session problem (401/403/407/
+        458): refresh the channel's OWN source once, off this thread, and
+        replay the channel with the address that comes back
+        (``_on_source_refreshed``). False when there is nothing to refresh."""
+        sid = self._manager.source_id_of(item)
+        src = next((s for s in self._manager.sources if s.id == sid and s.enabled), None)
+        if src is None or src.kind == "local_folder":
+            return False
+        self._manager.load_source_async(
+            src, on_done=lambda ok, pl: self._signals.source_refreshed.emit(
+                (ok, pl)),
+            use_cache=False)
+        return True
+
+    def _on_source_refreshed(self, payload: tuple) -> None:
+        """The source of the channel on show was refreshed for a session
+        refusal. The lists follow the refreshed copy whatever happened
+        meanwhile — the publish every load makes (a Retry pressed while the
+        source reloaded used to leave them stale). The channel is played
+        again with the address that came back when it is still the one on
+        show AND its failure is what is on show (the error screen, nothing
+        retrying). Otherwise nothing is interrupted: a Retry takes the
+        channel from the refreshed copy itself (``PlayerWidget._retry``)."""
+        ok, pl = payload
+        player = self._player
+        self._on_load_done(ok, pl)
+        shown = player._current_item
+        if shown is None or getattr(pl, "source_id", "") != self._manager.source_id_of(shown):
+            return                        # the user moved on
+        fresh = entry_in(pl, shown)       # live, a film or a series
+        name = _paint_text(self._source_name(pl.source_id))
+        if fresh is None:
+            note = tr('{source} was refreshed — this channel is no longer in it.')
+        elif player._feed is not None and player._feed is not player._session_refresh_feed:
+            # The user picked another of the channel's addresses meanwhile
+            # (the error screen's button): that one keeps playing.
+            note = tr('{source} was refreshed — the channel keeps playing from its other address.')
+        elif getattr(fresh, "url", "") == getattr(shown, "url", ""):
+            note = tr('{source} was refreshed — this channel’s address did not change.')
+        elif player.error_overlay.isHidden() or player._error_retry_pending:
+            # A new address, but this channel is playing — or an attempt of
+            # its own is under way (a Retry pressed meanwhile). That goes on.
+            note = tr('{source} was refreshed — this channel has a new address.')
+        else:
+            self._play_item(fresh)
+            # The replay is this feature's own doing, not a new playback: a
+            # refusal of the new address does not earn the channel a second
+            # reload (a provider that changes addresses on every download
+            # would otherwise be reloaded without end).
+            player._session_refreshed = True
+            return
+        self._set_status(note.format(source=name))
 
     def _on_streams_closed(self) -> None:
         """Force-stop finished: every provider playback connection is closed
@@ -5751,7 +6346,13 @@ class IPTVTab(QWidget):
             top.setText(0, f"{src.name}  (loading…)")
             return
         pl = self._manager.playlist_for(src.id)
-        top.setText(0, f"{src.name} ({pl.total if pl else 0})")
+        # What the source lists for the user — its hide patterns (source
+        # settings) may leave entries out of that.
+        text = f"{src.name} ({self._manager.visible_total(src.id) if pl else 0})"
+        hidden = self._manager.hidden_count(src.id) if pl else 0
+        if hidden:
+            text += " " + tr('— {n} hidden').format(n=hidden)
+        top.setText(0, text)
         for sid, label in self._SECTIONS:
             sec_key = (src.id, sid, "")
             sec = QTreeWidgetItem([f"{label} ({self._section_count(sid, src.id)})"])
@@ -5839,7 +6440,7 @@ class IPTVTab(QWidget):
         if sid == SECTION_FAVORITES:
             return len(self._manager.favorites(source_id))
         if sid == SECTION_RECENT:
-            return len(self._manager.recent(source_id))
+            return len(self._manager.recent_visible(source_id))
         return len(self._manager.items_for(sid, source_id=source_id))
 
     def _on_tree_click(self, item: QTreeWidgetItem, _col: int) -> None:
@@ -5952,12 +6553,10 @@ class IPTVTab(QWidget):
         if section == SECTION_FAVORITES:
             items = self._manager.favorites(source_id)
         elif section == SECTION_RECENT:
-            # Recent is a list of dicts; surface as lightweight playable rows.
-            items = []
-            for r in self._manager.recent(source_id):
-                # Build a transient channel-like object for playback.
-                ch = Channel(id=r["item_id"], name=r["name"], url=r["url"], section=r["section"])
-                items.append(ch)
+            # Recent is a list of dicts; surface as lightweight playable rows
+            # — the ones the hide patterns leave, as in every other list.
+            items = [Channel(id=r["item_id"], name=r["name"], url=r["url"], section=r["section"])
+                     for r in self._manager.recent_visible(source_id)]
         else:
             items = self._manager.items_for(section, category, source_id=source_id,
                                             year=year)
@@ -5980,7 +6579,13 @@ class IPTVTab(QWidget):
 
     def _set_content_items(self, items: List[Any]) -> None:
         """Populate only the visible view; the hidden one is filled lazily on
-        view switch (populating both doubles the cost for huge playlists)."""
+        view switch (populating both doubles the cost for huge playlists).
+
+        ``items`` is what the view would show; with "✗ Hide dead" on, the
+        entries the last stream check found dead are left out here."""
+        self._view_items = items
+        if self._hide_dead_btn.isChecked():
+            items = [i for i in items if not self._is_dead(i)]
         self._current_items = items
         if self._stack.currentWidget() is self._grid:
             self._grid.set_items(items)
@@ -5988,6 +6593,93 @@ class IPTVTab(QWidget):
         else:
             self._list.set_items(items)
             self._grid_synced = False
+
+    def _is_dead(self, item: Any) -> bool:
+        """The last stream check found this entry's stream dead."""
+        try:
+            row = self._manager.item_health(item)
+        except Exception:
+            return False
+        return bool(row) and row.get("status") in _DEAD_STATUSES
+
+    def _on_hide_dead_toggled(self, on: bool) -> None:
+        _toggle_accent(self._hide_dead_btn, on)
+        # The view is rebuilt from what it was handed, not re-queried.
+        self._set_content_items(getattr(self, "_view_items", []))
+
+    def refresh_health(self) -> None:
+        """A stream check changed verdicts: repaint the tiles (the painter
+        reads each verdict as it paints), refresh the list's Status column
+        and apply "✗ Hide dead" again."""
+        self._grid.viewport().update()
+        self._list.refresh_health()
+        if self._hide_dead_btn.isChecked():
+            self._set_content_items(getattr(self, "_view_items", []))
+
+    def refresh_guide(self) -> None:
+        """A guide mapping changed: ask the tiles and the visible rows for
+        their “Now” line again at once, instead of on the next minute tick."""
+        self._grid._update_epg_tiles(full=True)
+        self._list._refresh_visible_epg()
+
+    def _on_logo_changed(self, item: Any) -> None:
+        """A channel's chosen logo changed: its tile drops what it had and
+        asks for the new one at once (the next scroll would be too late)."""
+        self._grid.reset_tile_artwork(item)
+        self._grid._load_visible_artwork()
+        self._grid.viewport().update()
+
+    # -- view rules: hide patterns of a source, order of the lists -----------
+    def _show_sort_menu(self) -> None:
+        self._sort_menu.popup(self._sort_btn.mapToGlobal(QPoint(0, self._sort_btn.height())))
+
+    def _sync_sort_menu(self) -> None:
+        for mode, act in self._sort_actions.items():
+            act.setChecked(mode == self._manager.sort_mode)
+
+    def _set_sort_mode(self, mode: str) -> None:
+        """Sort menu: apply the order, remember it for the next launch, and
+        show the folder on show again in it."""
+        if not self._manager.set_sort_mode(mode):
+            return
+        self._config.ui_iptv_sort = mode     # saved with the next config save
+        if self._rules_applied():
+            self._rebuild_sidebar()
+            self._reshow_current()
+
+    def _rules_applied(self) -> bool:
+        """Bring the view's skips in step with the manager's rules. True when
+        a hide pattern or the order changed since the last look."""
+        self._sync_sort_menu()
+        version = self._manager.view_version
+        if version == getattr(self, "_rules_version", None):
+            return False
+        self._rules_version = version
+        # The next publishes must not pass as "unchanged content": the tree's
+        # counts and the lists follow the new rules from here on.
+        self._sidebar_sigs.clear()
+        self._shown_playlist_sig = ""
+        return True
+
+    def _reshow_current(self) -> None:
+        """Show the folder on show again — under the rules in force now."""
+        if getattr(self, "_results_shown", False) and self._search.text().strip():
+            self._on_search(self._search.text())
+            return
+        scope = getattr(self, "_scope_key", None) or ()
+        bulk = scope[4] if len(scope) == 5 else 0
+        self._show_section(self._current_section, self._current_category,
+                           self._current_source_id or None,
+                           year=self._current_year, bulk=bulk)
+
+    def _on_favorite_toggled(self, item: Any) -> None:
+        """A favorite toggled: a favorite is never hidden, so when a pattern
+        matches the entry, what the patterns remove just changed (the folder
+        on show and the tree's counts follow). An entry no pattern matches
+        moves nothing — the view on show stays where it is."""
+        if self._manager.pattern_hides(item):
+            self._rebuild_sidebar()
+            self._reshow_current()
 
     def _set_view(self, view: str) -> None:
         if view == "grid":
@@ -6097,11 +6789,11 @@ class IPTVTab(QWidget):
 
     @staticmethod
     def _matches_query(item: Any, q: str) -> bool:
-        """Case-insensitive name/group match (same semantics as
+        """Every word of ``q`` must appear in the name, the channel display
+        name or the group — in any order (the same rule as
         IPTVManager.search, plus the channel display name)."""
-        return (q in (getattr(item, "name", "") or "").lower()
-                or q in (getattr(item, "display_name", "") or "").lower()
-                or q in (getattr(item, "group", "") or "").lower())
+        return iptv_visibility.matches_query(
+            item, iptv_visibility.search_tokens(q), ("name", "display_name", "group"))
 
     def _on_scope_toggled(self, on: bool) -> None:
         # Accent while active — same visual language as the Grid/List view
@@ -6138,11 +6830,10 @@ class IPTVTab(QWidget):
         bulk = key[4] if len(key) > 4 else 0
         if not source_id:
             return []
-        if not section:  # the source node itself — everything it provides
-            pl = self._manager.playlist_for(source_id)
-            if pl is None:
-                return []
-            return pl.channels + pl.movies + pl.series
+        if not section:  # the source node itself — everything it lists
+            # As the lists have it: a hidden entry is offered by no list, and
+            # so by no search; the sort order is the one on show.
+            return self._manager.listed_items(source_id)
         if section == SECTION_FAVORITES:
             return self._manager.favorites(source_id)
         if section == SECTION_RECENT:
@@ -6150,7 +6841,7 @@ class IPTVTab(QWidget):
             # objects, same as _show_section does for the content pane.
             return [Channel(id=r["item_id"], name=r["name"], url=r["url"],
                             section=r["section"])
-                    for r in self._manager.recent(source_id)]
+                    for r in self._manager.recent_visible(source_id)]
         items = self._manager.items_for(section, category, source_id=source_id,
                                         year=year)
         if bulk > 0:
@@ -6231,7 +6922,7 @@ class IPTVTab(QWidget):
         if isinstance(item, Channel):
             # Show what's actually on: "Loading CNN… — 18:30–19:00  News Hour".
             now_line = _fmt_now_title(self._manager.epg_now_next_for(
-                getattr(item, "tvg_id", ""), name))
+                getattr(item, "tvg_id", ""), name, item))
             if now_line:
                 status += f"  —  {now_line}"
         self._set_status(status)
@@ -6486,6 +7177,15 @@ class IPTVTab(QWidget):
         """Re-apply config after the user edits IPTV settings."""
         self._config = config
         self._manager.set_sources([_source_from_config(s) for s in config.iptv.sources])
+        self._manager.set_sort_mode(getattr(config, "ui_iptv_sort", "") or "")
+        if self._rules_applied():
+            # A hide pattern or the order changed: the tree's counts and the
+            # folder on show follow the new rules now (a later publish of
+            # unchanged content must not pass as "nothing to do").
+            self._rebuild_sidebar()
+            if self._current_source_id in {s.id for s in self._manager.sources if s.enabled}:
+                # (A source that just went is handled below, by the hand-over.)
+                self._reshow_current()
         self._manager.set_tmdb_key(config.iptv.tmdb_api_key)
         self._manager.set_tpdb_key(config.iptv.tpdb_api_key)
         self._manager.set_stashdb_key(config.iptv.stashdb_api_key)
@@ -6551,6 +7251,16 @@ class IPTVTab(QWidget):
                 != self._sidebar_sources):
             self._rebuild_sidebar()
         self._refresh()
+        self._apply_sharing()
+
+    def _apply_sharing(self) -> None:
+        """Bring the LAN sharing server in line with the config (off unless
+        the user turned it on in Play → Settings → Network Sharing)."""
+        try:
+            from iptv import sharing as iptv_sharing
+            iptv_sharing.apply_settings(self._config, self._manager)
+        except Exception:
+            logger.exception("network sharing could not be applied")
 
     # -- status helper -------------------------------------------------------
     def _set_status(self, msg: str) -> None:
@@ -6558,6 +7268,13 @@ class IPTVTab(QWidget):
 
     # -- lifecycle -----------------------------------------------------------
     def shutdown(self) -> None:
+        self._auto_refresh_timer.stop()
+        self._epg_refresh_timer.stop()
+        try:
+            from iptv import sharing as iptv_sharing
+            iptv_sharing.shutdown()      # nothing may keep listening
+        except Exception:
+            logger.exception("network sharing could not be stopped")
         self._player.shutdown()
         self._manager.shutdown()
 
@@ -6582,6 +7299,8 @@ def _source_from_config(s: IPTVSourceConfig):
         auto_refresh_minutes=s.auto_refresh_minutes,
         epg_url=getattr(s, "epg_url", ""),
         content_type=getattr(s, "content_type", "auto") or "auto",
+        exclude_groups=getattr(s, "exclude_groups", "") or "",
+        exclude_names=getattr(s, "exclude_names", "") or "",
     )
 
 
@@ -6598,6 +7317,8 @@ class _AgentBridgeSignals(QObject):
     set_volume = Signal(int)
     add_subs = Signal(str)           # subtitle file path → load into player
     reload_config = Signal()         # agent changed IPTV config → re-apply live
+    guide_mapped = Signal()          # agent changed a guide mapping → tiles re-ask
+    health_checked = Signal()        # answers were recorded → Status column, tiles, "Hide dead"
 
 
 class AgentIPTVBridge:
@@ -6628,6 +7349,8 @@ class AgentIPTVBridge:
         # Agent-side config edits (sources/keys/settings tools) re-apply the
         # live config exactly like a settings-dialog OK does.
         s.reload_config.connect(lambda: tab.reload_config(tab._config))
+        s.guide_mapped.connect(self._on_guide_mapped)
+        s.health_checked.connect(tab.refresh_health)
         # Queued delivery to the GUI thread — safe to snapshot player state.
         tab._player.sig_state.connect(self._on_player_state)
         tab._player.sig_position.connect(self._on_player_position)
@@ -6656,6 +7379,26 @@ class AgentIPTVBridge:
         path as the settings dialog's OK: sources, keys, player options,
         then a background refresh of every enabled source)."""
         self._signals.reload_config.emit()
+
+    def refresh_guide(self) -> None:
+        """Agent changed a guide mapping — the tiles and rows ask for their
+        “Now” line again on the GUI thread."""
+        self._signals.guide_mapped.emit()
+
+    def refresh_health(self) -> None:
+        """A stream check recorded answers — the agent's check runs with no
+        view attached, so the Status column, the tiles and "Hide dead" are
+        told to read the record again on the GUI thread."""
+        self._signals.health_checked.emit()
+
+    def _on_guide_mapped(self) -> None:
+        self._tab.refresh_guide()
+        # The info view shows a channel's whole schedule: redraw it when it
+        # is on show for the channel whose mapping just changed.
+        detail = self._tab._detail
+        shown = getattr(detail, "_current", None)
+        if isinstance(shown, Channel) and not detail.isHidden():
+            detail.show_item(shown)
 
     def add_subtitle_file(self, path: str) -> None:
         """Load a downloaded subtitle file into the player (GUI thread)."""

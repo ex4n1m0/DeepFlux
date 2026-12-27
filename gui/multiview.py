@@ -109,30 +109,11 @@ def build_playback_headers(item: Any, source: Any = None) -> Dict[str, str]:
     ``extra["headers"]``).
 
     Shared by PlayerWidget._playback_headers and the multiview tiles so the
-    precedence rules live in one place."""
-    headers: Dict[str, str] = {}
-    if source is not None:
-        if source.user_agent:
-            headers["User-Agent"] = source.user_agent
-        if source.referer:
-            headers["Referer"] = source.referer
-    # Per-entry #EXTVLCOPT headers from the playlist override source-level
-    # ones (some streams require a specific UA/Referer).
-    opts = (getattr(item, "extra", None) or {}).get("extvlcopt", [])
-    if isinstance(opts, str):
-        opts = [opts]
-    for opt in opts:
-        k, _, v = str(opt).partition("=")
-        k = k.strip().lower()
-        if k == "http-user-agent" and v.strip():
-            headers["User-Agent"] = v.strip()
-        elif k == "http-referrer" and v.strip():
-            headers["Referer"] = v.strip()
-    # Arbitrary headers passed by web-stream playback (cookies, origin...).
-    extra_headers = (getattr(item, "extra", None) or {}).get("headers")
-    if isinstance(extra_headers, dict):
-        headers.update({str(k): str(v) for k, v in extra_headers.items() if v})
-    return headers
+    precedence rules live in one place — ``iptv.headers.playback_headers``,
+    which the Qt-free stream checker uses too."""
+    from iptv.headers import playback_headers
+
+    return playback_headers(item, source)
 
 
 class GridTile(QWidget):
@@ -566,8 +547,11 @@ class MultiViewGrid(QWidget):
         allowed (owner decision 2026-11-09 — the old one-stream refusal is
         gone); a provider that caps concurrent connections resets what it
         resets, and the affected tile shows its own error."""
-        headers = build_playback_headers(channel,
-                                         self._manager.active_source())
+        # The channel's OWN source decides its headers (User-Agent, Referer)
+        # — the rule of the main player and of the alternates — never
+        # whichever source happens to be active.
+        from iptv.alternates import source_of
+        headers = build_playback_headers(channel, source_of(self._manager, channel))
         return tile.assign(channel, is_stream=True, headers=headers)
 
     def assign_file(self, tile: GridTile, path: str) -> bool:

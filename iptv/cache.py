@@ -99,6 +99,17 @@ CREATE TABLE IF NOT EXISTS epg_channels (
     PRIMARY KEY (url, channel_id)
 );
 
+-- Every name the guides give a channel (a <channel> may list several
+-- <display-name>s). epg_channels keeps the FIRST one per channel — the
+-- name matching asks first; this table keeps them all, so a playlist
+-- channel named after another spelling still finds its guide.
+CREATE TABLE IF NOT EXISTS epg_channel_names (
+    url TEXT,
+    channel_id TEXT,
+    name TEXT,
+    PRIMARY KEY (url, channel_id, name)
+);
+
 CREATE TABLE IF NOT EXISTS favorites (
     source_id TEXT,
     item_id TEXT,
@@ -142,6 +153,21 @@ CREATE TABLE IF NOT EXISTS metadata_overrides (
     updated_at REAL NOT NULL,
     PRIMARY KEY (source_id, item_id)
 );
+
+-- Stream check results (iptv.health): the last verdict per entry. Derived
+-- data — a check re-creates it — so "clear everything" takes it too.
+CREATE TABLE IF NOT EXISTS stream_health (
+    source_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    http INTEGER,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    detail TEXT NOT NULL DEFAULT '',
+    checked_at REAL NOT NULL,
+    PRIMARY KEY (source_id, item_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_stream_health_source ON stream_health(source_id);
 """
 
 
@@ -510,10 +536,25 @@ class IPTVCache:
             rows,
         )
         if channels is not None:
+            # `channels` lists each channel's primary (first) name first and
+            # its other names after it: the primary lands in epg_channels
+            # (what name matching asks first), every name in epg_channel_names.
+            primary: Dict[str, str] = {}
+            named: List[tuple] = []
+            for cid, name in channels:
+                name = name or ""
+                primary.setdefault(cid, name)
+                if name:
+                    named.append((url, cid, name))
             conn.execute("DELETE FROM epg_channels WHERE url=?", (url,))
+            conn.execute("DELETE FROM epg_channel_names WHERE url=?", (url,))
             conn.executemany(
                 "INSERT OR REPLACE INTO epg_channels(url, channel_id, name) VALUES(?,?,?)",
-                [(url, cid, name) for cid, name in channels],
+                [(url, cid, nm) for cid, nm in primary.items()],
+            )
+            conn.executemany(
+                "INSERT OR IGNORE INTO epg_channel_names(url, channel_id, name) VALUES(?,?,?)",
+                named,
             )
         conn.execute(
             "INSERT OR REPLACE INTO epg_meta(url, updated_at, channel_count) VALUES(?,?,?)",
@@ -543,6 +584,26 @@ class IPTVCache:
                 "SELECT channel_id, name FROM epg_channels"
             ).fetchall()
         ]
+
+    def epg_channel_names(self) -> List[tuple]:
+        """(channel_id, name) for EVERY name the guides give a channel,
+        primaries first: all rows of ``epg_channels`` in their stored order,
+        then each channel's other names. A guide cached before the names
+        table existed contributes its one name — as before."""
+        conn = self._conn()
+        out = [
+            (r["channel_id"], r["name"])
+            for r in conn.execute("SELECT channel_id, name FROM epg_channels").fetchall()
+        ]
+        seen = set(out)
+        for r in conn.execute(
+            "SELECT channel_id, name FROM epg_channel_names ORDER BY rowid"
+        ).fetchall():
+            pair = (r["channel_id"], r["name"])
+            if pair not in seen:
+                seen.add(pair)
+                out.append(pair)
+        return out
 
     def epg_programmes(self, channel_id: str, from_ts: float, to_ts: float,
                        limit: int = 30) -> List[Dict[str, Any]]:
@@ -755,6 +816,34 @@ class IPTVCache:
             watched=watched,
         )
 
+    # -- stream health -------------------------------------------------------
+    def load_stream_health(self) -> List[Dict[str, Any]]:
+        """Every stored verdict (see iptv.health) — rows of a small fixed size."""
+        return [dict(r) for r in self._conn().execute(
+            "SELECT source_id, item_id, status, http, latency_ms, detail, checked_at "
+            "FROM stream_health").fetchall()]
+
+    def save_stream_health(self, rows: List[tuple]) -> None:
+        """Store verdicts; a row is (source_id, item_id, status, http,
+        latency_ms, detail, checked_at) and replaces the entry's last one."""
+        if not rows:
+            return
+        conn = self._conn()
+        conn.executemany(
+            "INSERT OR REPLACE INTO stream_health"
+            "(source_id, item_id, status, http, latency_ms, detail, checked_at) "
+            "VALUES(?,?,?,?,?,?,?)", rows)
+        conn.commit()
+
+    def clear_stream_health(self, source_id: Optional[str] = None) -> int:
+        conn = self._conn()
+        if source_id is None:
+            cur = conn.execute("DELETE FROM stream_health")
+        else:
+            cur = conn.execute("DELETE FROM stream_health WHERE source_id=?", (source_id,))
+        conn.commit()
+        return cur.rowcount
+
     # -- maintenance ---------------------------------------------------------
     def prune_metadata(self, max_age_days: int = 30) -> int:
         cutoff = time.time() - max_age_days * 86400
@@ -766,7 +855,7 @@ class IPTVCache:
         conn = self._conn()
         for t in (
             "playlists", "metadata", "epg", "epg_meta", "favorites", "recent",
-            "watch_progress", "metadata_overrides",
+            "watch_progress", "metadata_overrides", "stream_health",
         ):
             conn.execute(f"DELETE FROM {t}")
         conn.commit()

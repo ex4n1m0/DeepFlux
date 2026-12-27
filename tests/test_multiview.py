@@ -69,10 +69,15 @@ class FakeSource:
 
 
 class FakeManager:
-    """The manager surface multiview touches: active_source() + search()."""
+    """The manager surface multiview touches: a channel's own source
+    (source_id_of() + sources), active_source() and search()."""
 
     def __init__(self) -> None:
         self.source = FakeSource()
+        self.sources: list = []
+
+    def source_id_of(self, item: Any) -> str:
+        return (getattr(item, "id", "") or "").split("::", 1)[0]
 
     def active_source(self) -> FakeSource:
         return self.source
@@ -654,6 +659,36 @@ def test_grid_bar_combo_lists_layouts_and_emits(qapp, fake_backends):
     grid.sig_layout_requested.connect(got.append)
     grid.layout_combo.setCurrentIndex(names.index("1x2"))
     assert got == ["1x2"]
+
+
+def test_a_grid_tile_sends_its_channel_s_own_source_headers(qapp, fake_backends, tmp_path):
+    """A channel of a source that is not the active one is sent ITS source's
+    User-Agent — the rule of the main player and of the alternates. A tile
+    used to be sent the active source's, and a channel of no source at all
+    got that one too."""
+    from config import DeeptorrentConfig
+    from gui.multiview import MultiViewGrid
+    from iptv.manager import IPTVManager
+    from iptv.models import SECTION_LIVE, Channel, PlaylistSource, make_id
+    made, _ = fake_backends
+    mgr = IPTVManager(sources=[
+        PlaylistSource(id="a", name="Provider A", kind="m3u_url", url="http://a/p.m3u",
+                       user_agent="UA-A"),
+        PlaylistSource(id="b", name="Provider B", kind="m3u_url", url="http://b/p.m3u",
+                       user_agent="UA-B"),
+    ], tmdb_api_key="", data_dir=str(tmp_path))
+    try:
+        mgr._active_source_id = "a"
+        grid = MultiViewGrid(mgr, DeeptorrentConfig())
+        own_b = Channel(id=make_id("b", "cnn"), name="CNN", url="http://b/cnn.ts", section=SECTION_LIVE)
+        lone = Channel(id="lone", name="Lone", url="http://x/lone.ts", section=SECTION_LIVE)
+        assert grid.assign_stream(grid.tiles[0], own_b) is True
+        assert grid.assign_stream(grid.tiles[1], lone) is True
+        plays = [c for backend in made for c in backend.calls if c[0] == "play"]
+        assert plays == [("play", "http://b/cnn.ts", {"User-Agent": "UA-B"}),
+                         ("play", "http://x/lone.ts", {})]
+    finally:
+        mgr.shutdown()
 
 
 def test_dual_mode_hosts_two_simultaneous_streams(qapp, fake_backends):

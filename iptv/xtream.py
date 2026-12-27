@@ -29,7 +29,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
@@ -87,6 +87,9 @@ class XtreamPlaylist(Playlist):
     """Playlist result carrying a typed load error when loading failed."""
 
     error: Optional[XtreamLoadError] = None
+    # Account facts from the authentication reply (iptv.health.account_summary):
+    # expiry, status, connection counts. Never the credentials.
+    account: Dict[str, str] = field(default_factory=dict)
 
 
 _AUTH_QUERY_KEYS = {"username", "password"}
@@ -333,6 +336,8 @@ def load_playlist(
     info, playlist.error = _authenticate(src)
     if info is None:
         return playlist
+    from .health import account_summary
+    playlist.account = account_summary(info)
 
     server = info.get("server_info", {})
     host = server.get("url", _base_url(src))
@@ -360,6 +365,12 @@ def load_playlist(
                 sid = str(s.get("stream_id", ""))
                 ext = s.get("direct_source", "") and "ts" or "m3u8"
                 url = f"{host}/live/{user}/{pwd}/{sid}.{ext}"
+                extra = {"stream_id": sid, "category_id": cat_id}
+                if s.get("num") not in (None, ""):
+                    # The server's channel number, under the key an M3U
+                    # playlist's tvg-chno uses — one "by channel number"
+                    # order (iptv.visibility) for both kinds of source.
+                    extra["tvg-chno"] = str(s.get("num"))
                 playlist.channels.append(
                     Channel(
                         id=make_id(src.id, "live", sid),
@@ -369,7 +380,7 @@ def load_playlist(
                         tvg_id=str(s.get("epg_channel_id", "")),
                         group=cat_name,
                         section=SECTION_LIVE,
-                        extra={"stream_id": sid, "category_id": cat_id},
+                        extra=extra,
                     )
                 )
             playlist.categories.append(Category(name=cat_name, section=SECTION_LIVE, count=len(streams)))

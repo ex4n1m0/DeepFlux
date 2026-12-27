@@ -109,6 +109,34 @@ def test_iptv_source_content_type_roundtrip(tools, public_urls):
         tools.call("iptv_update_source", {"source": "vod lib", "content_type": "films"})
 
 
+def test_iptv_source_hide_patterns_roundtrip(tools, public_urls):
+    """Hide patterns are a view rule of a source: add with them, listed,
+    updatable; an empty string hides none again; omitting the fields keeps
+    them; stored trimmed with blanks dropped."""
+    with patch("agent.tools._peek_playlist", return_value=None):
+        result = tools.call("iptv_add_source", {
+            "url": "https://provider.example/filtered.m3u8", "name": "Filtered",
+            "exclude_groups": " Radio ; shop* ,,  ", "exclude_names": "promo"})
+    assert result["success"], result
+    assert (result["source"]["exclude_groups"], result["source"]["exclude_names"]) == (
+        "Radio, shop*", "promo")
+    entry = tools.call("iptv_list_sources", {})["sources"][0]
+    assert (entry["exclude_groups"], entry["exclude_names"]) == ("Radio, shop*", "promo")
+    saved = _persisted_sources(DeeptorrentConfig.default_config_path())[0]
+    assert (saved["exclude_groups"], saved["exclude_names"]) == ("Radio, shop*", "promo")
+
+    updated = tools.call("iptv_update_source", {"source": "filtered", "exclude_names": ""})
+    assert (updated["source"]["exclude_groups"], updated["source"]["exclude_names"]) == (
+        "Radio, shop*", "")
+    tools.call("iptv_update_source", {"source": "filtered", "enabled": False})
+    assert tools.config.iptv.sources[0].exclude_groups == "Radio, shop*"
+    # Without patterns the listing carries neither field.
+    tools.call("iptv_update_source", {"source": "filtered", "exclude_groups": " , "})
+    entry = tools.call("iptv_list_sources", {})["sources"][0]
+    assert "exclude_groups" not in entry and "exclude_names" not in entry
+    assert tools.config.iptv.sources[0].exclude_groups == ""
+
+
 def test_iptv_add_requests_bridge_reload(tools, public_urls):
     bridge = FakeBridge()
     tools.set_iptv_bridge(bridge)

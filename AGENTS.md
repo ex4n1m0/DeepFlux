@@ -125,6 +125,33 @@
   ForEach-Object { $_.FullName }; python -m pytest $files -q --tb=short`
   (letter groups: a-c / d-f / g / h / iptv / i / local_model solo /
   j+llm / loop+memory / m / n-o / r-y).
+  2026-12-28 UPDATE (the IPTV upgrade's final gate; the chunk list above is
+  UNCHANGED — this is how to read a bad EXIT, not a new shape): a chunk can
+  pass EVERY test and then have its process ABORT AT EXIT. Seen on the r–z
+  chunk: "532 passed", then a silent abort (bash showed rc=127; the real
+  Windows code, read from a non-shell parent, is 0xC0000409). With `-X
+  faulthandler` it prints "Fatal Python error: Aborted": the abort is in a
+  NATIVE frame on the MAIN thread at shutdown, Qt's "QDxgiVSyncService not
+  destroyed in time" right beside it. It is the machine, not the code of the
+  day: the UNCHANGED commit in a pristine worktree, same chunk, nothing
+  added, went 0 of 4 runs at 22:48 and 3 of 6 at 00:23 (417 passed each
+  time) — the rate drifts on its own, and in that same hour the working
+  tree's shape failed at the same rate. A timing race (mixed results with a
+  FIXED hash seed) in the exit of a process that had a Qt application: the
+  one Qt-free shape of the day (a test file run SOLO) exited 0 in 13 of 13
+  runs across the whole session. Its native cause was NOT identified (no
+  debugger on this machine). Tried while the shape was failing about every
+  other run — none removed it: one full collection at session end (2 of 6),
+  tearing the Qt application down at session end (4 of 8), leaving out
+  single tests or whole groups of the new file (3 of 8 each way), and
+  re-splitting the chunk (the half without that file: 3 of 6) — so the list
+  above stays. RULES: judge a chunk by its verdict lines (as `_gate99/
+  run_gate.sh` does — it never reads exit codes); when a chunk's exit code
+  is bad with every test green, re-run it a few times and against a
+  pristine worktree before looking at the code; see the abort with `-X
+  faulthandler` (pytest re-enables the handler after its own cleanup, so it
+  is still on at shutdown); read the real exit code with a Python
+  `subprocess` parent — this shell maps Windows crash codes to 1 or 127.
 - Tests must NEVER write the real `~/.deeptorrent/config.json`: the autouse
   fixture in `tests/conftest.py` redirects `DeeptorrentConfig.default_config_path`
   for every test; still pass explicit paths whenever
@@ -880,6 +907,327 @@
   the apply until the extra windows are closed.
 
 ## Conventions
+
+- IPTV UPGRADE, SEVEN PHASES (2026-12-27; owner: "ok great, do all 7" on a
+  plan inspired by dreed47/iptv-manager — a reference for ideas only; the
+  ffmpeg restream engine, OpenVPN, MQTT and Docker were NOT ported). Built
+  UNCOMMITTED on branch android-1.4.13 for the owner's local test:
+  commit/release only on their word. What exists now, and the rules that
+  keep it honest (the module docstrings carry the details):
+  * PER-SOURCE SWITCHES (Phase 0): "Auto-refresh: N min" and "Auto-try next
+    source on dead stream" are wired — both used to do nothing.
+  * STREAM CHECK (Phase 1, `iptv/health.py` + `iptv/headers.py`):
+    `playback_headers` is the ONE place that decides UA/Referer precedence
+    (source → `#EXTVLCOPT` → web-stream headers); the checker, the exports
+    and the LAN relay all use it. Verdicts live in the cache table
+    `stream_health`; tiles mark dead entries; "✗ Hide dead" is a view
+    toggle; the agent tool `iptv_check_streams` is READ_ONLY, reports names
+    and verdicts (never addresses) and its result is marked untrusted.
+    WHERE A CHECK MAY GO (after the security review — do not loosen): a
+    stream inside the user's own network is contacted only for a playlist
+    that came from there or is a file/folder the user picked
+    (`source_allows_private`); a playlist's host is "home" only when EVERY
+    address it has is private (`host_is_home` — one public answer
+    disqualifies); the address that ACTUALLY answered is looked at again
+    (`_peer_is_private`: a name is resolved twice, once for the check and
+    once for the connection). The check_url screen runs BEFORE the top-level
+    request, and `probe` has the same two checks because a thorough check's
+    variant playlist and first segment reach `probe` alone. A hard total
+    deadline (15 s) is enforced by a watchdog that shuts the socket
+    (`cut_response`): per-read timeouts alone let a trickling server hold a
+    worker for hours. The AGENT's check never enters the user's network
+    (`allow_private=False, by_agent=True`) and has a 60 s cooldown between
+    runs — it can be triggered by text the agent read.
+  * GUIDE MATCHING (Phase 2, `iptv/epg_match.py`): the exact tier first; the
+    fuzzy tiers (pack prefix, similar name) fire only when unambiguous; loop
+    channels are never matched by name. A manual mapping ("Fix guide…", the
+    Guide Mapping page) is a user override (payload key `epg_channel_id`,
+    runtime attr `item.epg_channel`) and is never memoized — the memo is
+    shared between copies of a channel. The guide memo is trusted only
+    while it belongs to the current guide (`epg.channels_version`): it used
+    to outlive a guide update. Cache table `epg_channel_names` keeps every
+    display-name a guide gives a channel.
+  * HIDE PATTERNS + ORDER (Phase 3, `iptv/visibility.py`):
+    `exclude_groups` / `exclude_names` per source are a VIEW layer in the
+    manager (`_PlaylistView`, keyed by playlist object + rule stamp + list
+    sizes): lists, folder counts, search, agent listings, exports and
+    alternates all agree, while the playlist, its cache payload and its
+    change signature keep every entry; a favourite is never hidden. The tab
+    drops its "unchanged content" skips when the rules change
+    (`rules_changed_since`). Sort modes: playlist order / channel number
+    (`tvg-chno`) / name — top-level `ui_iptv_sort`. Search is token-AND in
+    any word order. COST: a field's patterns are ONE compiled test
+    (`visibility._Merged` — plain parts as one alternation searched
+    anywhere, wildcards as one anchored test; measured 200 patterns ×
+    80,000 names: 11.3 s as one Python call per pattern, 0.08 s merged),
+    capped at `MAX_PATTERNS` = 200: the source dialog and the agent's tool
+    refuse more, and a pattern field over 2,000 characters is REFUSED, never
+    cut — half a pattern hides more than the whole one. A change to a
+    source's patterns is applied by `manager.set_sources(...)` (the view is
+    keyed by the rule stamp) — assigning `source.exclude_*` directly does
+    nothing. The Play tab's sidebar says " — N hidden" for a source whose
+    patterns hide entries (or they look missing).
+  * ALTERNATE FEEDS (Phase 4, `iptv/alternates.py`): the player keeps a
+    per-playback address override (`_feed`) — item, cache and signature are
+    never mutated. The lookup runs off the GUI thread, other sources come
+    before a second listing in the same source, dead and hidden addresses
+    are skipped; only http(s) addresses are alternates (another source's
+    entry that merely carries the channel's name must not make the player
+    open a file or a share); a stream-check verdict rules an address out for
+    6 h only (`VERDICT_FRESH_FOR`); only a live channel has alternates. At
+    retry exhaustion auto-try switches (or the error screen offers "⇄ Try
+    another feed"). A session refusal (401/403/407/458) in a backend error
+    refreshes the channel's OWN source once (`load_source_async(use_cache=
+    False)`) and replays only if the address changed and the user did not
+    move on — at most ONE reload per source per 60 s however many of its
+    channels answer with a refusal in between (`SESSION_REFRESH_COOLDOWN`;
+    for an Xtream source a reload is the whole N+1 series pass, and a
+    provider may ban for that), and the feature's own replay does not earn
+    the channel a second reload. An entry's OWN source decides its headers
+    (`alternates.source_of`), not whichever source is active; mpv and VLC
+    set the WHOLE header set on every play ("nothing" included — in VLC the
+    User-Agent is an INSTANCE option, so the default goes out when a stream
+    names none). `iptv_now_playing` never carries the stream's address (an
+    Xtream one carries the password); a local file's path stays.
+  * EXPORTS + LOGO (Phase 5, `iptv/export.py`): Play → Export Lineup (M3U) /
+    Export Favorites (.strm). Both carry provider addresses (Xtream ones the
+    account's login): the warning box comes BEFORE the file box, every
+    time, and nothing is written on No/Cancel. File names go through
+    `safe_name` (no separators, device names prefixed — COM¹/²/³ and
+    LPT¹/²/³ included, bounded) and are made unique across sources. A path
+    that would pass Windows' 260-character limit is shortened from the file
+    back with its extension kept (`_fit_under`, `PATH_MAX` 240) — a series
+    title and an episode title of 120 characters each never fit together.
+    A file that cannot be written does not stop the export: the rest is
+    written and the summary names the failure (`write_strm(failures=…)`;
+    without the list the error is raised once the rest is written). The
+    export carries the entry's own name —
+    the lists' first line — not `tvg-name`. "🖼 Logo…" (live channels only)
+    takes an http(s) address and never a local path: the tiles load logos
+    over the network. The choice is override payload key `logo` (runtime
+    attrs `logo_override` + `_logo_before_override`); the grid never
+    replaces or blanks a chosen logo.
+  * LAN SHARING (Phase 6, `iptv/sharing.py` + `iptv/share_catalog.py`) — the
+    ONLY code in the app that listens beyond 127.0.0.1. Durable rules:
+    OFF by default (`config.iptv.share_enabled`); every `share_*` field is
+    in the agent's `_SETTINGS_DENY_PATHS` — a prompt injection must never
+    open a port; the server follows the config through
+    `IPTVTab._apply_sharing` (construction, `reload_config`) and stops in
+    `IPTVTab.shutdown`. Three protocols on one port (default 5005):
+    HDHomeRun (device.xml, discover.json, lineup.json, lineup status,
+    `/auto/v<number>`, epg.xml), Xtream Codes (player_api.php, get.php,
+    xmltv.php, `/live` `/movie` `/series`) behind generated credentials,
+    and discovery (SSDP M-SEARCH + the HDHomeRun UDP discovery packet —
+    constants from Silicondust's own libhdhomerun). Streams are handed out
+    as 302 redirects; only what a TV cannot play by itself (headers needed,
+    or the address carries the account — in "auto" mode; "always" relays
+    everything, "never" nothing) is RELAYED, and only relays are capped and
+    stoppable — one session per PLAYER address, not per channel (a TV
+    zapping through channels is one player). AFTER THE SECURITY REVIEW
+    (2026-12-27) — do not loosen:
+    - A relay fetches only where the stream checker goes (`relay_may_fetch`):
+      HTTP(S), public hosts unless the playlist came from the user's
+      network or is the user's own file; redirects are followed BY HAND so
+      every hop is checked; a DASH manifest is never relayed; only a
+      well-formed `Range` is passed on (http.server on Python 3.11 joins a
+      folded header line into the previous header's value).
+    - A relay link is an OPAQUE random token (`/relay/<sid>.<ext>?t=<token>`
+      — not a signature, and the address never reaches the player): the
+      server-side table is bounded (`RELAY_LINKS` 50,000) and a link dies
+      with the server, with its entry's mode, or after 6 h. Nothing about
+      one link can be worked out from another — by a player holding the
+      sharing login included.
+    - The sharing login: 3–64 characters, the password 8–64, letters, digits
+      and `-._~` only (players paste them into addresses unencoded); a
+      non-ASCII attempt is refused, never an exception (`_same` compares
+      UTF-8 bytes); five wrong logins from one address inside a minute →
+      429 + Retry-After for a minute. The tuner's device id is a random
+      8-hex number per install, stored in config (`share_device_id`), made
+      by the settings page and kept — never worked out from the password.
+    - Bounds: the request head and a body 15 s each (a connection dribbling
+      bytes cannot hold a slot); 12 connections per address, 48 in all; the
+      big documents (line-ups, M3U, player_api, the guide) are built once
+      per catalog and sent as kept bytes (`Catalog.documents`), at most one
+      a second per address; the guide is bounded to `XMLTV_MAX_ROWS`
+      (100,000 programmes — the constant lives in share_catalog; sharing
+      re-exports it).
+    - The listening socket binds EXCLUSIVELY (`allow_reuse_address = False`
+      — on Windows SO_REUSEADDR lets two sockets share a port); allowed
+      client networks default to the private ranges INCLUDING the shared
+      range some ISPs use for LANs (100.64.0.0/10).
+    - NEVER log a provider address, a sharing credential or a request path:
+      `log_message` is a no-op (the stock class writes its request lines to
+      STDERR — the test watches that stream and the logging module alike),
+      failures log the exception TYPE only, and a relay wraps its request in
+      `_no_library_chatter` (urllib3 logs request lines at DEBUG).
+    - Provider text on the settings pages is painted as plain text
+      (`_make_hint` sets `Qt.PlainText` on every hint label of these pages):
+      an account status is the provider's own words.
+    - Known, accepted: "Forget results" does not stop a running check;
+      `stream_health` rows are never pruned; the server binds all interfaces
+      only (no single-interface option); SSDP joins the default interface
+      only; `device.xml` carries no `serviceList`; a body that starts with
+      `<` reads "blocked" whatever it is (a provider's error page is the
+      case that matters); closing the stream-check page with OK rebuilds
+      the grid once more through the generic settings path (minor).
+    Measured on Windows: a provider socket closed
+    from another thread does NOT wake a read waiting on it — a Stop closes
+    the PLAYER's connection too; and `requests`' `iter_content` yields a
+    chunk only once `chunk_size` bytes arrived — relay in 8 KB pieces or a
+    slow-starting stream waits. The HDHomeRun surface has no credentials by
+    protocol design (a media server fetches the lineup and the streams
+    unauthenticated): it is exactly as open as the network is, and the page
+    says so.
+  * TEST RULES that came with it: new test files start with a gate-covered
+    letter and are never named `test_iptv*` — `test_alt_feeds` ('a'),
+    `test_channel_filter` / `test_channel_logo` ('c'), `test_epg_match` /
+    `test_export` ('e'), `test_share_server` / `test_stream_check` ('s'),
+    all Qt-free and loopback-only. Every tab fixture the new GUI tests use
+    goes through `_no_network` (in tests/test_iptv.py): a channel without a
+    logo makes the grid look one up by name, and the info view asks a
+    metadata chain that ends at Wikipedia — real requests otherwise. A test
+    that turns sharing on THROUGH THE CONFIG must pin the host to
+    127.0.0.1 (monkeypatch `sharing.settings_from_config`): the real one
+    binds every interface. Audit tool: `_gate99/iptv7_net_watch.py`, a
+    pytest plugin (`PYTHONPATH=_gate99 … -p iptv7_net_watch`) that records
+    every non-loopback connect, DNS lookup and wildcard bind — the whole of
+    tests/test_iptv.py and the seven new files ran with 0 attempts. Shell
+    note: a quoted heredoc in this environment still collapses `\\` — write
+    patch scripts that contain backslashes to a file first.
+    TEETH: every rule above is pinned by a deliberate breakage that must
+    fail its test — `_gate99/teeth_eol.py <repo> <venv-python> <scratch>
+    <list>` (the teeth_lf.py contract, any line ending) with the
+    `_gate99/mutants_iptv7_*.py` lists; run it after any change here. A
+    breakage that SURVIVES means the rule has no test (on 2026-12-27 six
+    had none — request lines on the error stream, a private or non-web
+    first-segment address, the whole-check deadline between redirect hops,
+    a file-of-mine path that reads like an address, a stopped player at
+    admission, the server's guide bound). No pytest and no source edit
+    while it runs: it rewrites the file under test and restores it from
+    its own copy.
+    REVIEW ROUNDS (2026-12-27, three independent reviews after the first
+    teeth run; all fixed, each with a test and a breakage). Durable rules —
+    do not regress:
+    * THE CHECKER SEES WHAT THE PLAYER SEES (`iptv/health.py`): it connects
+      STRAIGHT to the provider (`DIRECT`, never a system or environment
+      proxy — behind a local proxy every provider answers from a private
+      address, and every stream read "a link into a private network"); a
+      certificate the system does not trust is tried once more unverified
+      (nothing makes mpv verify one; the verdict says "certificate not
+      trusted"; the library's own warning stays inside the check); a read
+      asks for 4 KB at a time (`READ_CHUNK`); when the deadline ends the
+      read, a stream whose LAST piece arrived shortly before that
+      (`STALL_SECONDS`) is ALIVE — a slow stream that keeps sending (a
+      72 kbps radio used to be DEAD) — while one that sent something once
+      and then went quiet is as dead as it always was. No source, or one
+      whose address says nothing, allows nothing private (it used to allow
+      everything). The sharing relay fetches the same two ways
+      (`_fetch_upstream`).
+    * PATTERNS ARE TEXT (`visibility.pattern_text`): a hand-edited config
+      may hold a list where a line belongs — it is the list's entries, never
+      an exception while the Play tab is built. `MAX_PATTERN_CHARS` (2000)
+      and `MAX_PATTERNS` (200) are refused by the settings page AND the
+      agent's tool, each with its reason. A favorite toggle rebuilds the
+      lists only when a pattern MATCHES that entry (`HideRules.matches_entry`,
+      `manager.pattern_hides`) — any other toggle moved the grid back to its
+      top. A search scoped to a whole source runs over
+      `manager.listed_items` (hidden entries out, the order on show) and
+      "Recently Watched" follows the patterns too (`manager.recent_visible`);
+      the GLOBAL search's answers stay in playlist order whatever the sort
+      mode — a recorded decision (pinned by its own test), one line to flip.
+    * REFRESHES AND OVERRIDES LAND ON WHAT IS SERVED NOW: the auto-refresh
+      worker reads each source as it is when its turn comes (Settings may
+      have replaced it since the tick); a Retry takes the channel from the
+      loaded playlist (`manager.fresh_copy` — the object on show can be the
+      one from before a refresh, still carrying a refused address); every
+      user override (guide channel, logo, Identify pick) is applied to the
+      LIVE entry with that id (`manager._live_entry`), and the info view's
+      "Fix guide…" / "Logo…" ask for it first (`_on_show_now`).
+    * A SESSION REFUSAL (401/403/407/458 AS THE STATUS of an answer — never
+      a number inside an address the message quotes, `_SESSION_ERROR_RE`):
+      the source's refresh is published whatever happened meanwhile (a Retry
+      pressed during the reload used to leave the lists stale); the channel
+      is replayed with the new address only while ITS failure is on show
+      (the error screen, nothing retrying) — a channel that plays or is
+      mid-attempt is not interrupted.
+    * THE PLAYER: the recorder starts on the address ON SHOW (`_feed`) with
+      that source's headers; an address opened from the error screen caps
+      the torrents like any playback (`_switch_feed` calls
+      `_throttle_torrents` — after a ⏹ the rates are the user's own again);
+      the agent's stream check tells the Play tab when answers land
+      (`AgentIPTVBridge.refresh_health`, queued) — its Status column and
+      "Hide dead" used to stay stale; a grid tile is sent ITS channel's own
+      source's headers (`alternates.source_of`), like the main player.
+    * THE AGENT'S TOOLS: `iptv_epg` asks the way the tile asks
+      (`epg_now_next_for`: a guide channel chosen by hand wins);
+      `iptv_update_source` refuses EVERYTHING before it writes anything (a
+      bad guide address used to stop the call with the new address already
+      stored); `iptv_epg_match` / `iptv_set_epg_match` are marked
+      untrusted like the other tools that hand back provider text.
+    * SETTINGS PAGES: every hint label is plain text (`_make_hint` sets it —
+      they carry an account status, channel names, the guide's names).
+    * SHARING, from its own review: a catalog built for another proxy mode
+      is dropped by the ONE reader that hands catalogs out (`catalog()` —
+      a second gate behind it was removed as untestable); get.php's `output`
+      is normalised to ts/m3u8; the relay looks at who ACTUALLY answered;
+      an address that cannot even be parsed is sent through this PC, never
+      handed out; a thread that cannot start leaves nothing half-open;
+      `NETWORKS_MAX` (400) is refused by the page; `stop()` ends the relays
+      at once (the PROVIDER's side is what proves it: the player's own
+      connection closes either way); the page shows the saved login, never
+      the half-edited one; an unreadable list of networks narrows to the
+      private ones and says so — without the list's text.
+    * WHAT THE TEETH TAUGHT (2026-12-27): a test that still passes with the
+      rule removed is no test — "sharing off ends the relays" needed a
+      provider that notices the disconnect (a `select` on its socket); a
+      closed port is no stand-in for a proxy (the test's own server was
+      handed the port just freed); a name-resolution stand-in must answer
+      with the port THAT WAS ASKED FOR (it sent the "proxy" to the server).
+      An UNKILLABLE breakage means redundant code — three were removed, not
+      kept. And: replacing or inserting a test by line range swallows the
+      next `def` line and removes tests SILENTLY (two went, one of them a
+      13-case parametrized one — the count 576 → 564 showed it; the
+      compiled copy in tests/__pycache__ still held the lost decorator).
+      Compare `pytest --collect-only -q` counts after every such edit.
+    * NOTHING OF A TEST OUTLIVES IT (2026-12-28): a server's shutdown does
+      NOT wait for its daemon handler threads — this file's "burst then
+      silence" handler stayed asleep in `time.sleep(30)` for the rest of
+      the run. `_Server` now carries a `stopped` event every handler waits
+      on (`stopped.wait(…)`, never a bare `time.sleep()`), and `stop()`
+      ends and JOINS them — a test fails if one of its handlers outlives
+      it. Right on its own — and NOT a cure for anything: the r–z chunk's bad
+      EXIT after every test passed is this machine's exit race, which the
+      UNCHANGED code shows just the same (the "2026-12-28 UPDATE" under
+      Verify changes); the chunk list stays as it was.
+    * A PAGE'S WORKERS SPEAK THROUGH `_emit` (2026-12-28, found in the
+      owner's 10.1 test log): PySide 6.12.0 destroys a dialog that went
+      through `exec()` the moment its last PYTHON reference goes — and
+      every dialog it parented with it (measured: `QDialog(host)` never
+      shown, or shown then hidden, stays owned by its parent; after `exec()`
+      it does not). The window opens each settings page in a LOCAL
+      (`_open_iptv_page`), so a page is gone the moment it closes. "Check
+      streams…" on the Sources page parents the Stream Check page to it: OK
+      on the Sources page destroyed that page while its cancelled check was
+      still finishing, and every late answer logged `RuntimeError: Signal
+      source has been deleted` (the verdicts were recorded all the same).
+      RULE: a worker thread's callback never emits a page's signal directly
+      — it goes through `_emit(signal, *args)` (top of
+      gui/iptv_settings_dialog.py: False and silent when the page is gone).
+      All six sites of that file use it (check answers, server test, cache
+      size, cache clear, guide report); the same holds for any OTHER
+      exec()'d dialog that hands a lambda to a worker. Pinned by
+      tests/test_iptv.py — the real path with the REAL `exec()`
+      (test_stream_check_page_destroyed_with_its_sources_page_ends_quietly),
+      the other pages' callbacks, and a source-level pin — and by breakages
+      D14–D21 in `_gate99/mutants_iptv7_dialog.py` (the list is 21).
+    * KNOWN, ACCEPTED (2026-12-28): urllib3's InsecureRequestWarning can
+      reach stderr once in a SOURCE run while several streams are checked
+      at once — the checker and the relay retry an untrusted certificate
+      once with `verify=False` (the player plays such streams) and hide the
+      warning with `warnings.catch_warnings`, which is process-global and
+      not thread-safe (one worker's exit restores the filters under
+      another's block). Invisible in the packaged windowed app (no stderr).
+      A per-request trust or a static filter would end it — owner call.
 
 - MINI PLAYER BOOT + TWO-WAY MORPH (7.8, 2026-11-10; design + measurements
   in FAST_VIDEO_OPEN_STUDY.md, implemented same day after an independent

@@ -698,6 +698,8 @@ ZH_CN: dict[str, str] = {
     "Auto (detected)": "自动（检测）",
     "Auto-manage interval:": "自动管理间隔：",
     "Auto-refresh:": "自动刷新：",
+    "Refresh this source by itself every N minutes (15 or more). 0 = only when you press refresh.":
+        "每隔 N 分钟自动刷新此源（最少 15 分钟）。0 = 仅在手动刷新时更新。",
     "Auto-save state interval:": "状态自动保存间隔：",
     "Bandwidth Limit:": "带宽限制：",
     "Base URL:": "Base URL：",
@@ -996,4 +998,234 @@ ZH_CN: dict[str, str] = {
         '📼 YouTube 下载器已更新到 yt-dlp {version}——重启 DeepFlux 后使用。',
     '📼 The YouTube downloader could not be updated to yt-dlp {version}: {error}':
         '📼 无法将 YouTube 下载器更新到 yt-dlp {version}：{error}',
+
+    # -- IPTV stream check (iptv.health) + per-source auto refresh ------------
+    '✗ Hide dead': '✗ 隐藏失效',
+    'Leave out the streams the last stream check found dead, missing, blocked or refused. Check streams in the Play menu.':
+        '隐藏上次流检查发现已失效、已删除、被封禁或被拒绝的流。可在“播放”菜单中检查流。',
+    'Stream Check…': '流检查…',
+    'Stream Check': '流检查',
+    'Live channels to check:': '要检查的直播频道数：',
+    'Movies to check:': '要检查的电影数：',
+    'entries': '条',
+    'Thorough — also follow HLS playlists to the first segment (slower)':
+        '彻底检查——同时跟踪 HLS 播放列表到第一个分片（较慢）',
+    'Each check opens a stream for a moment, reads a little and closes it. A provider that caps connections may answer “Busy” while you are watching — that is not a verdict on the channel. Streams inside your own network are contacted only for playlists that came from there.':
+        '每次检查会短暂打开一个流、读取少量数据后关闭。限制连接数的服务商在你观看时可能回答“繁忙”——这并不代表该频道有问题。只有来自本地网络的播放列表才会访问你所在网络内的流。',
+    'Check streams': '检查流',
+    'Check streams…': '检查流…',
+    'Re-check problems': '重新检查有问题的',
+    'Check only the entries the last check found a problem with.': '只检查上次检查发现问题的条目。',
+    'Forget results': '清除结果',
+    'Clears the verdicts of this source.': '清除此源的检查结果。',
+    'Test server': '测试服务器',
+    'Connects to the source’s server a few times and times it.': '多次连接此源的服务器并计时。',
+    'Find dead streams in the selected source.': '在所选源中查找失效的流。',
+    'Results': '结果',
+    'Problems only': '只看有问题的',
+    'Copy list': '复制列表',
+    'Detail': '详情',
+    'ms': '毫秒',
+    'Checked': '检查时间',
+    'OK': '正常',
+    'Dead': '失效',
+    'No data': '无数据',
+    'Blocked (web page, not a stream)': '被拦截（返回网页而非流）',
+    'Access denied': '拒绝访问',
+    'Connection limit': '连接数受限',
+    'Not found': '不存在',
+    'Server error': '服务器错误',
+    'Not checked': '未检查',
+    'Start the Play tab first — the check runs on its playlist.': '请先打开“播放”标签页——检查基于其播放列表运行。',
+    'Account: {text}': '账户：{text}',
+    'Expired': '已过期',
+    'expires {date} (in {days} days)': '{date} 到期（还有 {days} 天）',
+    'until {date}': '有效期至 {date}',
+    '{used} of {limit} connections in use': '已用 {used}/{limit} 个连接',
+    '{ok} OK': '{ok} 个正常',
+    '{ok} OK · {problems} problems': '{ok} 个正常 · {problems} 个有问题',
+    'This source has not loaded yet — wait for the Play tab to finish.': '此源尚未加载完成——请等待“播放”标签页加载结束。',
+    'A check is already running.': '已有一项检查正在进行。',
+    'No problems on record — run a check first.': '没有问题记录——请先运行一次检查。',
+    'Nothing to check.': '没有可检查的内容。',
+    'Checking…': '正在检查…',
+    'Checked {checked} — {ok} OK · {problems} problems': '已检查 {checked} 项——{ok} 个正常 · {problems} 个有问题',
+    '{n} not checked (cancelled)': '{n} 项未检查（已取消）',
+    'Results forgotten.': '结果已清除。',
+    'Testing server…': '正在测试服务器…',
+    'This source has no server to test (a file or a folder).': '此源没有可测试的服务器（文件或文件夹）。',
+    'The server has no address to test.': '该服务器没有可测试的地址。',
+    'Server {host}: {avg} ms average ({min}–{max} ms, spread {jitter} ms), {ok} of {n} connects':
+        '服务器 {host}：平均 {avg} 毫秒（{min}–{max} 毫秒，波动 {jitter} 毫秒），{ok}/{n} 次连接成功',
+    'Server {host}: no answer ({n} of {n} connects failed)': '服务器 {host}：无响应（{n} 次连接全部失败）',
+
+    # -- guide (EPG) matching: Fix guide + the Guide Mapping page ------------
+    'Guide Mapping…': '节目单匹配…',
+    'Guide Mapping': '节目单匹配',
+    '📋 Fix guide…': '📋 修正节目单…',
+    'Fix guide': '修正节目单',
+    'Pick the guide channel whose schedule this channel shows':
+        '选择该频道节目单所对应的节目单频道',
+    'Pick the guide channel whose schedule “{name}” shows.':
+        '选择节目单频道，“{name}”将显示它的节目表。',
+    'No guide data for this channel.': '该频道没有节目单数据。',
+    'No guide data for the channel you chose — pick another with Fix guide.':
+        '你选择的节目单频道没有数据——用“修正节目单”另选一个。',
+    'Search the guide… (part of a channel name)': '搜索节目单…（频道名的一部分）',
+    'Use this guide channel': '使用这个节目单频道',
+    'Use the automatic match': '改回自动匹配',
+    'Forgets the guide channel chosen for this channel: the schedule is matched by channel number or name again.':
+        '清除为该频道手动选择的节目单频道：重新按频道号或名称自动匹配节目表。',
+    'Select a channel to see suggestions — or type to search the guide.':
+        '选择一个频道查看建议，或直接输入搜索节目单。',
+    'Suggestions for “{name}” — or type to search the whole guide.':
+        '“{name}”的建议——或输入内容搜索整个节目单。',
+    '{n} guide channels found': '找到 {n} 个节目单频道',
+    'The guide could not be searched.': '无法搜索节目单。',
+    'A channel finds its guide by its channel number, then by its name. A name is only used when exactly one guide channel fits. Pick a channel here to see how it was found — and choose another guide channel when the schedule is wrong or missing.':
+        '频道先按频道号、再按名称查找节目单。名称只有在恰好只有一个节目单频道匹配时才会采用。在这里选择一个频道可查看它是如何匹配的——节目表不对或缺失时，可以另选一个节目单频道。',
+    'All channels': '全部频道',
+    'No guide': '没有节目单',
+    'Chosen by you': '手动选择',
+    'Found by name': '按名称匹配',
+    'Channel name contains…': '频道名包含…',
+    'Channel': '频道',
+    'Guide channel': '节目单频道',
+    'Found by': '匹配方式',
+    'Channel number': '频道号',
+    'Name (after a pack prefix)': '名称（去掉前缀后）',
+    'Similar name': '相近名称',
+    'Fix the selected channel': '修正所选频道',
+    'Start the Play tab first — the mapping works on its loaded playlist.':
+        '请先打开“播放”标签页——匹配基于它已加载的播放列表。',
+    '{n} channels · {id} by channel number · {name} by name · {manual} chosen by you · {none} with no guide':
+        '共 {n} 个频道 · {id} 个按频道号 · {name} 个按名称 · {manual} 个手动选择 · {none} 个没有节目单',
+    'showing {shown}; type in the search box to narrow.':
+        '当前显示 {shown} 个；在搜索框中输入可缩小范围。',
+
+    # -- hide patterns per source + list order (iptv.visibility) -------------
+    '↕ Sort': '↕ 排序',
+    'Order of the channel list': '频道列表的排列顺序',
+    'Provider order': '按提供商顺序',
+    'Name A–Z': '按名称 A–Z',
+    'Hide groups:': '隐藏分组：',
+    'Hide names:': '隐藏名称：',
+    'Groups to leave out of the Play tab for this source. Separate several with commas or semicolons; each is matched as part of the group name (case does not matter), * and ? are wildcards. Favorites stay visible.':
+        '在此源的“播放”标签页中不显示的分组。多个分组用逗号或分号分隔；每个按分组名的一部分匹配（不区分大小写），* 和 ? 为通配符。收藏的内容仍然显示。',
+    'Names to leave out of the Play tab for this source, the same way as the groups. Favorites stay visible.':
+        '在此源的“播放”标签页中不显示的名称，规则与分组相同。收藏的内容仍然显示。',
+
+    # -- alternate feeds + session refresh (iptv.alternates) ------------------
+    '⇄ Try another feed': '⇄ 换一个线路',
+    'Open the same channel from another of your sources (or another listing of it). Shown when one is available.':
+        '从你的另一个源（或该频道的另一个条目）打开同一频道。有可用线路时才显示。',
+    "This source's playlist is refreshed once — the channel is then played again with its new address.":
+        '此源的播放列表会刷新一次——然后用新的地址重新播放该频道。',
+    'No answer from {name} — trying it via {source} ({why}).':
+        '{name} 没有响应——正在尝试通过 {source} 打开（{why}）。',
+    '{source} was refreshed — this channel is no longer in it.':
+        '{source} 已刷新——该频道已不在其中。',
+    '{source} was refreshed — this channel’s address did not change.':
+        '{source} 已刷新——该频道的地址没有变化。',
+    '{source} was refreshed — this channel has a new address.':
+        '{source} 已刷新——该频道有了新的地址。',
+    'Hide patterns too long':
+        '隐藏规则过长',
+    'At most {n} characters per field — shorten the patterns.':
+        '每个字段最多 {n} 个字符——请缩短这些规则。',
+    'When a live channel still does not answer after the retries, the same channel from another of your sources (or another listing of it) is tried automatically. Switched off, the error screen offers a button for it instead.':
+        '当直播频道在重试后仍无响应时，自动尝试你的另一个源（或该频道的另一个条目）中的同一频道。关闭后，错误界面会提供一个按钮来手动切换。',
+
+    # -- exports (iptv.export) + channel logo override ------------------------
+    'Export Lineup (M3U)...': '导出频道列表（M3U）...',
+    'Export Favorites (.strm)...': '导出收藏（.strm）...',
+    'Export Lineup': '导出频道列表',
+    'Export Favorites': '导出收藏',
+    'Export Favorites — choose the folder that will hold “DeepFlux Favorites”':
+        '导出收藏——选择用于存放“DeepFlux Favorites”的文件夹',
+    'Nothing to export yet — no source is loaded in the Play tab.':
+        '暂无可导出的内容——“播放”标签页尚未加载任何源。',
+    'Nothing to export yet — mark some channels or movies as favorites first.':
+        '暂无可导出的内容——请先把某些频道或影片标记为收藏。',
+    'The exported playlist carries the stream addresses of your providers. For an Xtream source, every address includes your username and password. Share the file carefully.':
+        '导出的播放列表包含你各提供商的流地址。对于 Xtream 源，每个地址都包含你的用户名和密码。请谨慎分享该文件。',
+    'Each favorite becomes a small .strm file holding its stream address — for an Xtream favorite, that address includes your username and password. Share the folder carefully.':
+        '每个收藏项都会生成一个包含其流地址的小型 .strm 文件——对于 Xtream 收藏项，该地址包含你的用户名和密码。请谨慎分享该文件夹。',
+    'The lineup could not be prepared.': '无法准备频道列表。',
+    'Saved {n} entries to {path}.': '已将 {n} 个条目保存到 {path}。',
+    'Saved {n} file(s) to {path}.': '已将 {n} 个文件保存到 {path}。',
+    'The file could not be written: {error}': '无法写入文件：{error}',
+    'The files could not be written: {error}': '无法写入文件：{error}',
+    'M3U playlist (*.m3u *.m3u8)': 'M3U 播放列表 (*.m3u *.m3u8)',
+    '🖼 Logo…': '🖼 台标…',
+    'Show another picture for this channel (a picture address)': '为该频道显示另一张图片（图片地址）',
+    'Channel logo': '频道台标',
+    'Picture address for this channel (empty = the playlist’s own):': '该频道的图片地址（留空 = 使用播放列表自带的）：',
+    'That is not a picture address: use an http:// or https:// address.':
+        '这不是图片地址：请使用 http:// 或 https:// 地址。',
+
+    # -- network sharing (iptv/sharing.py) --------------------------------------
+    'Network Sharing': '网络共享',
+    'Network Sharing…': '网络共享…',
+    'Share the Play tab’s lists with players on this network': '在局域网内共享“播放”标签页的列表',
+    'Other devices on this network can then see the channel list and play it. It stays on wherever this PC goes — turn it off before joining a network you do not trust.':
+        '此后，同一网络中的其他设备可以查看并播放这些频道列表。这台电脑走到哪里它都保持开启——加入不可信的网络之前请先关闭。',
+    'Port:': '端口：',
+    'Login for players:': '播放器登录：',
+    'New login': '新建登录',
+    'Makes a new login for players. Players set up with the old one must be set up again.':
+        '为播放器生成新的登录信息。使用旧登录设置的播放器需要重新设置。',
+    'Answer discovery': '响应自动发现',
+    'Plex, Jellyfin, Emby and Kodi find this PC by themselves.': 'Plex、Jellyfin、Emby 和 Kodi 会自动找到这台电脑。',
+    'Streams:': '直播流：',
+    'Send through this PC only what a TV cannot play by itself': '仅把电视无法自行播放的直播流经由本机转发',
+    'Send everything through this PC': '所有直播流都经由本机转发',
+    'Only hand out addresses — nothing flows through this PC': '只下发地址——不经过本机转发',
+    'An address handed to a player is the provider’s own — for a paid list it includes that login. A stream sent through this PC keeps it here; its video then flows through this PC.':
+        '下发给播放器的地址是提供商自己的地址——对于 Xtream 提供商，其中包含该账号的登录信息。经由本机转发的直播流不会泄露该地址，但其视频会经过本机。',
+    'At most through this PC at once:': '同时经由本机转发的上限：',
+    'streams': '路直播流',
+    'Accept players from:': '接受来自以下范围的播放器：',
+    'private networks only': '仅限私有网络',
+    'Leave empty for home and office networks only. Enter ranges such as 192.168.1.0/24, separated by commas, or any.':
+        '留空表示仅限家庭和办公网络。也可输入网段（如 192.168.1.0/24，用逗号分隔）或 any。',
+    'Off.': '已关闭。',
+    'On — players reach this PC at {address}.': '已开启——播放器可通过 {address} 访问本机。',
+    'Also at {address}.': '也可通过 {address} 访问。',
+    'Discovery does not answer: port {port} is in use.': '自动发现未响应：端口 {port} 已被占用。',
+    'On an IPTV app (Xtream Codes):': '在 IPTV 应用中（Xtream Codes）：',
+    'Server: {url}': '服务器：{url}',
+    'Login: {text}': '用户名：{text}',
+    'Password: {text}': '密码：{text}',
+    'On a media server (Plex, Jellyfin, Emby):': '在媒体服务器中（Plex、Jellyfin、Emby）：',
+    'Tuner: {url}': '调谐器：{url}',
+    'Guide: {url}': '节目单：{url}',
+    'Copies the address and login for an IPTV app.': '复制 IPTV 应用所需的地址和登录信息。',
+    'Windows may ask the first time — allow DeepFlux on private networks.':
+        '首次使用时 Windows 可能会询问——请允许 DeepFlux 访问专用网络。',
+    'Streams sent through this PC:': '经由本机转发的直播流：',
+    'Player': '播放器',
+    'Since': '开始于',
+    'Sent': '已发送',
+    '{n} MB': '{n} 兆字节',
+    'Stop stream': '停止直播流',
+    'Stops the selected stream. That player is refused for a minute.': '停止所选的直播流。该播放器在一分钟内会被拒绝。',
+    'Addresses handed out: {n} · Refused: {n2}': '已下发地址：{n} · 已拒绝：{n2}',
+    'Start the Play tab first — sharing runs on its playlist.': '请先打开“播放”标签页——共享基于其节目列表运行。',
+    'The port {port} is in use by another program — pick another port.': '端口 {port} 已被其他程序占用——请换一个端口。',
+    'Turned on, but the login is incomplete — press “New login”.': '已开启，但登录信息不完整——请按“新建登录”。',
+    'The login needs 3–64 characters and the password 8–64, using letters, digits and - . _ ~ only — or press “New login”.':
+        '用户名需要 3–64 个字符，密码需要 8–64 个字符，只能使用字母、数字和 - . _ ~ ——或者按“新建登录”。',
+    '“{text}” is not a network range. Use a form like 192.168.1.0/24, separated by commas, or any.':
+        '“{text}”不是有效的网段。请使用类似 192.168.1.0/24 的格式，用逗号分隔，或填写 any。',
+    'The list of networks is too long — use fewer or shorter ranges.':
+        '网络列表过长——请减少范围数量或使用更短的范围。',
+
+    # -- after the security review: hidden count, pattern cap, export --------
+    '— {n} hidden': '— 已隐藏 {n} 个',
+    '{source} was refreshed — the channel keeps playing from its other address.':
+        '{source} 已刷新——该频道继续从它的另一个地址播放。',
+    'Too many patterns': '隐藏规则过多',
+    'At most {n} hide patterns per field — shorten the list.': '每项最多 {n} 条隐藏规则——请缩短列表。',
+    '{n} could not be written — {error}': '{n} 个文件无法写入——{error}',
 }

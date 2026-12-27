@@ -22,8 +22,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
-from . import classify, local_folder, m3u_parser, xtream
-from .artwork import ArtworkCache
+from . import classify, health, local_folder, m3u_parser, visibility, xtream
+from .artwork import ArtworkCache, _BoundedExecutor
 from .cache import IPTVCache, default_data_dir
 from .epg import EPGManager
 from .framegrab import FrameGrabber
@@ -290,6 +290,33 @@ class IPTVManager:
         self._epg_id_cache: Dict[str, str] = {}
         self._epg_map: Dict[str, str] = {}
         self._epg_map_version = -1
+        self._epg_guide: Optional[Any] = None      # epg_match.GuideIndex
+        # View rules (iptv.visibility): what the Play tab shows of each
+        # loaded playlist — the hide patterns of its source and the sort
+        # order. The playlist itself (cache, signature, favorites, history)
+        # keeps every entry.
+        self.sort_mode = visibility.SORT_PLAYLIST
+        self.view_version = 0        # +1 whenever hide patterns or the order change
+        self._rules_text: Dict[str, tuple] = {}          # source id -> (groups, names)
+        self._rules: Dict[str, visibility.HideRules] = {}
+        self._views: Dict[str, _PlaylistView] = {}       # source id -> the rules' result
+        self._view_stamp = 0         # +1 on any change a view is built from
+        self._compile_view_rules()
+        # Per-source auto refresh (the source dialog's "Auto-refresh"):
+        # when that source's last refresh FINISHED — success or not — and
+        # the one worker that runs due refreshes, one source at a time.
+        self._last_refresh_done: Dict[str, float] = {}
+        self._auto_refresh_thread: Optional[threading.Thread] = None
+        # Stream / source health (iptv.health): the last verdict per entry,
+        # read from the cache on first use. Checks run on a lazy pool of
+        # their own — never the artwork pool: a check must not queue behind
+        # tile prefetches, and a tile must not wait behind a check.
+        self._stream_health: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        self._stream_health_loaded = False
+        self._accounts: Dict[str, Dict[str, str]] = {}
+        self._health_pool = _BoundedExecutor(max_workers=3, idle_timeout=15.0)
+        self._health_cancel: Optional[threading.Event] = None
+        self._agent_check_at = 0.0         # when the agent last started a check
 
     # -- source management ---------------------------------------------------
     def set_sources(self, sources: List[PlaylistSource]) -> None:
@@ -303,6 +330,107 @@ class IPTVManager:
             wanted = {s.id for s in self.sources if s.enabled}
             for sid in [sid for sid in self._playlists if sid not in wanted]:
                 del self._playlists[sid]
+            self._compile_view_rules()
+
+    # -- view rules: hide patterns and order (iptv.visibility) --------------
+    def _compile_view_rules(self) -> None:
+        """Compile every source's hide patterns. Caller holds ``self._lock``.
+        Unchanged patterns (every settings OK re-applies them) move nothing —
+        and nor does a source that was merely removed: the views of the
+        sources that remain do not depend on it."""
+        texts = {s.id: (getattr(s, "exclude_groups", "") or "",
+                        getattr(s, "exclude_names", "") or "")
+                 for s in self.sources}
+        old = self._rules_text
+        changed = any(texts[sid] != patterns for sid, patterns in old.items()
+                      if sid in texts) or any(
+            any(patterns) for sid, patterns in texts.items() if sid not in old)
+        self._rules_text = texts
+        self._rules = {sid: visibility.HideRules(groups, names)
+                       for sid, (groups, names) in texts.items()}
+        for sid in [sid for sid in self._views if sid not in texts]:
+            del self._views[sid]
+        if changed:
+            self._view_stamp += 1
+            self.view_version += 1
+
+    def rules_changed_since(self, version: int) -> bool:
+        """True when a hide pattern or the sort order changed since the tab
+        last looked (``view_version``) — its counts and the view on show
+        follow the new rules then."""
+        return self.view_version != version
+
+    def set_sort_mode(self, mode: str) -> bool:
+        """Order of the lists: SORT_PLAYLIST (as the provider lists them),
+        SORT_CHNO (by channel number) or SORT_NAME (A to Z). Returns whether
+        it changed; anything else is ignored."""
+        if mode not in visibility.SORT_MODES:
+            return False
+        if mode == self.sort_mode:
+            return False
+        self.sort_mode = mode
+        self._view_stamp += 1
+        self.view_version += 1
+        return True
+
+    def _view_of(self, pl: Playlist) -> "_PlaylistView":
+        """What the view rules make of ``pl`` — rebuilt when the playlist is
+        a new object (a load), the stamp moved (a rule, a favorite) or the
+        playlist's lists changed length under it."""
+        view = self._views.get(pl.source_id)
+        stamp = self._view_stamp
+        if (view is not None and view.playlist is pl and view.stamp == stamp
+                and view.sizes == (len(pl.channels), len(pl.movies), len(pl.series))):
+            return view
+        view = _PlaylistView(pl, self._rules.get(pl.source_id) or _NO_RULES,
+                             self.sort_mode, stamp)
+        self._views[pl.source_id] = view
+        return view
+
+    def hidden_count(self, source_id: Optional[str] = None) -> int:
+        """How many entries the source's hide patterns leave out."""
+        pl = self.playlist_for(source_id) if source_id else self.current_playlist()
+        return len(self._view_of(pl).hidden) if pl is not None else 0
+
+    def hidden_ids(self, source_id: str) -> frozenset:
+        """The entry ids a source's hide patterns remove (empty without
+        patterns) — what other lookups must skip to match the lists."""
+        pl = self.playlist_for(source_id)
+        return self._view_of(pl).hidden if pl is not None else frozenset()
+
+    def listed_items(self, source_id: Optional[str] = None) -> List[Any]:
+        """Everything the Play tab lists for a source, in the order it lists
+        it — live, then movies, then series — with what the source's hide
+        patterns remove left out. The domain of a search scoped to a whole
+        source: what no list offers, no search offers either."""
+        pl = self.playlist_for(source_id) if source_id else self.current_playlist()
+        if pl is None:
+            return []
+        view = self._view_of(pl)
+        out: List[Any] = []
+        for section in (SECTION_LIVE, SECTION_MOVIES, SECTION_SERIES):
+            out.extend(view.ordered(section))
+        return out
+
+    def fresh_copy(self, item: Any) -> Optional[Any]:
+        """The entry with this one's id in its source's playlist as loaded
+        NOW — another object when the playlist was refreshed since ``item``
+        was taken from it (its address may have changed meanwhile), ``item``
+        itself when it is that one, None when the playlist no longer has it
+        or was never loaded. An episode has no entry of its own and comes
+        back as it is."""
+        iid = getattr(item, "id", "")
+        if not iid:
+            return item
+        sid = self.source_id_of(item)
+        pl = self.playlist_for(sid) if sid else self.current_playlist()
+        return entry_in(pl, item) if pl is not None else None
+
+    def visible_total(self, source_id: Optional[str] = None) -> int:
+        """Entries the Play tab lists for a source (favorites included,
+        hidden entries not)."""
+        pl = self.playlist_for(source_id) if source_id else self.current_playlist()
+        return sum(self._view_of(pl).counts.values()) if pl is not None else 0
 
     def _forget_if_gone(self, source_id: str) -> None:
         """Called by the sweep around everything it installs for a source:
@@ -519,6 +647,9 @@ class IPTVManager:
         finally:
             with self._lock:
                 self._refresh_events.pop(source.id, None)
+                # The leader's finish is what the per-source auto refresh
+                # counts from — whichever way the refresh went.
+                self._last_refresh_done[source.id] = time.time()
             done_ev.set()
 
     def _refresh_source_inner(
@@ -590,6 +721,12 @@ class IPTVManager:
                 source.id, text=text, path=path, on_progress=on_progress, is_cancelled=is_cancelled
             )
 
+        if source.kind == "xtream":
+            # Account facts (expiry, status, connections) from the
+            # authentication reply — shown by the sources page and the
+            # stream check. Never credentials.
+            with self._lock:
+                self._accounts[source.id] = dict(getattr(pl, "account", None) or {})
         # A parse cancelled mid-way (app shutdown sets every cancel flag)
         # yields a PARTIAL playlist — never persist it over the good cache
         # nor install it as the live copy (review 2026-09-15).
@@ -943,6 +1080,134 @@ class IPTVManager:
         if ev:
             ev.set()
 
+    # -- per-source auto refresh ---------------------------------------------
+    # ``auto_refresh_minutes`` is each source's own setting (0 = manual only).
+    # Honouring it needs nothing new in the load path — only something that
+    # asks "is this source due?" from time to time and then runs the SAME
+    # refresh the ⟳ button runs. An interval shorter than the floor is
+    # honoured at the floor: a refresh is a full playlist download (for
+    # Xtream a run of API calls), and asking more often only earns rate
+    # limits.
+    AUTO_REFRESH_FLOOR_SECONDS = 15 * 60
+
+    def auto_refresh_due(self, now: Optional[float] = None) -> List[PlaylistSource]:
+        """Enabled, loaded sources whose own refresh interval has elapsed.
+
+        Nothing is due while a sweep runs (it refreshes every source) or
+        while the auto-refresh worker is still busy, and a source whose
+        refresh has not finished since start-up is not due either — one is
+        on its way or just failed to start."""
+        now = time.time() if now is None else now
+        with self._lock:
+            if self._sweep_is_running() or self._auto_refresh_is_running():
+                return []
+            loaded = set(self._playlists)
+            in_flight = set(self._refresh_events)
+            due = []
+            for s in self.sources:
+                minutes = int(getattr(s, "auto_refresh_minutes", 0) or 0)
+                last = self._last_refresh_done.get(s.id)
+                if (minutes <= 0 or not s.enabled or s.id not in loaded
+                        or s.id in in_flight or last is None):
+                    continue
+                if now - last >= max(minutes * 60, self.AUTO_REFRESH_FLOOR_SECONDS):
+                    due.append(s)
+            return due
+
+    def _sweep_is_running(self) -> bool:
+        t = self._refresh_thread
+        return t is not None and t.is_alive()
+
+    def _auto_refresh_is_running(self) -> bool:
+        t = self._auto_refresh_thread
+        return t is not None and t.is_alive()
+
+    def auto_refresh_async(
+        self,
+        sources: List[PlaylistSource],
+        on_done: Optional[Callable[[bool, Playlist], None]] = None,
+    ) -> bool:
+        """Refresh ``sources`` (what ``auto_refresh_due`` named), one after
+        another, on one below-normal-priority worker.
+
+        ``on_done(ok, playlist)`` fires per source, off-thread — the same
+        publish the sweep makes, so the tab's unchanged-content skip applies.
+        Returns False (and starts nothing) when a worker or a sweep is
+        already running: a second download of the same playlist beside the
+        sweep only trips the provider's rate limit."""
+        def _worker() -> None:
+            try:
+                with _LoadPriorityGuard():
+                    for src in todo:
+                        with self._lock:
+                            # Read as it is NOW, not as it was when the tick
+                            # found it due: Settings → IPTV may have replaced
+                            # the source meanwhile (another address, other
+                            # patterns) — or switched it off.
+                            current = next((o for o in self.sources
+                                            if o.id == src.id and o.enabled), None)
+                            if current is None:
+                                continue    # removed or switched off meanwhile
+                            src = current  # edited meanwhile: what is in force now is refreshed
+                            # A cancel flag of its own: shutdown sets every
+                            # flag there is, and the parse stops early.
+                            my_cancel = self._cancel_flags.get(src.id)
+                            if my_cancel is None:
+                                my_cancel = threading.Event()
+                                self._cancel_flags[src.id] = my_cancel
+                        pl: Optional[Playlist] = None
+                        failed_refresh = False
+                        try:
+                            with cyclic_gc_deferred():
+                                pl = self._refresh_source(src, None, on_done, True)
+                        except Exception as exc:
+                            failed_refresh = True
+                            # What the sweep does with a refresh that raises:
+                            # a loaded copy stays and says the refresh
+                            # failed; nothing loaded gets a copy that says
+                            # so and why (the TYPE only — a message can hold
+                            # a provider URL with its credentials).
+                            logger.exception("auto refresh failed for source %s", src.name)
+                            failed = Playlist(source_id=src.id)
+                            failed.load_error = type(exc).__name__
+                            with self._lock:
+                                installed = self._playlists.get(src.id)
+                                if installed is None or installed.total == 0:
+                                    self._playlists[src.id] = failed
+                                    installed = failed
+                                else:
+                                    installed.stale = True
+                            pl = installed
+                        finally:
+                            with self._lock:
+                                if self._cancel_flags.get(src.id) is my_cancel:
+                                    del self._cancel_flags[src.id]
+                        self._forget_if_gone(src.id)
+                        if pl is None:
+                            with self._lock:
+                                pl = self._playlists.get(src.id) or Playlist(source_id=src.id)
+                        if on_done:
+                            # A refresh that raised is a failure even when
+                            # the copy it left on show has entries.
+                            on_done(not failed_refresh and pl.total > 0, pl)
+            finally:
+                with self._lock:
+                    self._auto_refresh_thread = None
+
+        with self._lock:
+            if self._auto_refresh_is_running() or self._sweep_is_running():
+                return False
+            todo = [s for s in sources
+                    if any(o.id == s.id and o.enabled for o in self.sources)]
+            if not todo:
+                return False
+            # Claimed under the same lock as the checks above: a second
+            # caller arriving before the thread is alive finds it here.
+            self._auto_refresh_thread = threading.Thread(
+                target=_worker, daemon=True, name="iptv-auto-refresh")
+        self._auto_refresh_thread.start()
+        return True
+
     # -- accessors -----------------------------------------------------------
     def current_playlist(self) -> Optional[Playlist]:
         with self._lock:
@@ -996,14 +1261,10 @@ class IPTVManager:
         pl = self.playlist_for(source_id) if source_id else self.current_playlist()
         if pl is None:
             return []
-        if section == SECTION_LIVE:
-            items = pl.channels
-        elif section == SECTION_MOVIES:
-            items = pl.movies
-        elif section == SECTION_SERIES:
-            items = pl.series
-        else:
-            items = []
+        view = self._view_of(pl)
+        if section not in (SECTION_LIVE, SECTION_MOVIES, SECTION_SERIES):
+            return []
+        items = view.ordered(section)
         if category:
             # Normalize like the sidebar does: groupless items live in the
             # "Uncategorized" folder, so clicking that node must find them
@@ -1015,6 +1276,11 @@ class IPTVManager:
         if year:
             items = [i for i in items
                      if (getattr(i, "year", "") or YEAR_OTHERS) == year]
+        if (category or year) and view.position.get(section):
+            # A folder of a sorted section keeps that order — by the place
+            # each entry has in it, not by sorting the slice again.
+            place = view.position[section]
+            items.sort(key=lambda i: place.get(getattr(i, "id", ""), len(place)))
         return items
 
     def years_for(self, section: str, source_id: Optional[str] = None,
@@ -1055,11 +1321,15 @@ class IPTVManager:
                 for g, c in per_cat.items()}
 
     def search(self, query: str) -> Dict[str, List[Any]]:
-        """Global search across names + categories. Returns per-section lists."""
+        """Search names + groups across the sections; every word of ``query``
+        must appear, in any order ("news fox" finds "Fox News"). Entries the
+        source's hide patterns remove are not offered. Returns per-section lists,
+        each in playlist order — whatever order the lists are shown in."""
         pl = self.current_playlist()
-        if pl is None or not query:
+        tokens = visibility.search_tokens(query)
+        if pl is None or not tokens:
             return {}
-        q = query.lower()
+        hidden = self._view_of(pl).hidden
         out: Dict[str, List[Any]] = {}
         for section, items in (
             (SECTION_LIVE, pl.channels),
@@ -1068,7 +1338,8 @@ class IPTVManager:
         ):
             hits = [
                 i for i in items
-                if q in (i.name or "").lower() or q in (i.group or "").lower()
+                if (not hidden or getattr(i, "id", "") not in hidden)
+                and visibility.matches_query(i, tokens)
             ]
             if hits:
                 out[section] = hits
@@ -1102,6 +1373,11 @@ class IPTVManager:
         pl = self.playlist_for(source_id) if source_id else self.current_playlist()
         if pl is None:
             return []
+        view = self._view_of(pl)
+        if view.cats:
+            # Hide patterns at work: the same folder tree, counted without
+            # the hidden entries (a folder they empty is not listed).
+            return list(view.cats.get(section, ()))
         return [c for c in pl.categories if c.section == section]
 
     # -- favorites & recent --------------------------------------------------
@@ -1121,7 +1397,18 @@ class IPTVManager:
         else:
             self.cache.remove_favorite(sid, item.id)
         item.favorite = fav
+        if self.pattern_hides(item):
+            # A favorite is never hidden: what the patterns remove changed.
+            self._view_stamp += 1
         return fav
+
+    def pattern_hides(self, item: Any) -> bool:
+        """True when a hide pattern of the item's source matches it — so that
+        its being a favorite (or ceasing to be one) changes what the lists
+        leave out. An entry no pattern matches moves nothing when it is
+        toggled: the lists are not rebuilt for it."""
+        rules = self._rules.get(self.source_id_of(item))
+        return rules is not None and rules.matches_entry(item)
 
     def _apply_favorites(self, pl: Playlist) -> None:
         favs = {iid: True for iid, _s in self.cache.favorites(pl.source_id)}
@@ -1140,11 +1427,14 @@ class IPTVManager:
         """Persist and immediately apply a manual metadata override.
 
         Payload keys (all optional): ``poster``, ``backdrop``, ``year``,
-        ``title``, ``original_title``, ``code``, ``display_title``. MERGES
-        into any existing override — a later AI translation must not drop an
-        earlier Identify match's poster. Survives playlist refreshes:
-        reapplied from the override table on every load.
+        ``title``, ``original_title``, ``code``, ``display_title`` — and,
+        for live channels, ``epg_channel_id`` (set_epg_override) and
+        ``logo`` (set_logo_override). MERGES into any existing override — a
+        later AI translation must not drop an earlier Identify match's
+        poster. Survives playlist refreshes: reapplied from the override
+        table on every load.
         """
+        item = self._live_entry(item)
         sid = self.source_id_of(item)
         iid = getattr(item, "id", "")
         if not sid or not iid:
@@ -1154,8 +1444,20 @@ class IPTVManager:
         self.cache.add_override(sid, iid, merged)
         self._apply_override_payload(item, merged)
 
+    def _live_entry(self, item: Any) -> Any:
+        """The entry as its source's loaded playlist holds it NOW. An override
+        is stored by id and applied to the entry it is given — which must be
+        the one the lists serve, not a copy an open info view still holds
+        from before a refresh (the tile the user looks at would not change
+        until the next load). An entry the playlist no longer has, or one
+        without an id, is given back as it is."""
+        if not getattr(item, "id", "") or not self.source_id_of(item):
+            return item
+        return entry_in(self.playlist_for(self.source_id_of(item)), item) or item
+
     def clear_entry_override(self, item: Any) -> None:
         """Drop a manual override; auto-resolution may re-populate fields."""
+        item = self._live_entry(item)
         sid = self.source_id_of(item)
         iid = getattr(item, "id", "")
         if not sid or not iid:
@@ -1170,6 +1472,13 @@ class IPTVManager:
         item.original_title = ""
         item.override_code = ""
         item.manual_match = False
+        item.epg_channel = ""
+        self._drop_logo_override(item)
+
+    # Payload keys that mean "the user matched this entry to a title"
+    # (Identify / Translate). A guide mapping alone is not one: the info
+    # view's "Clear match" must neither appear for it nor wipe it.
+    _OVERRIDE_MATCH_KEYS = ("poster", "backdrop", "year", "title", "display_title", "code")
 
     def _apply_override_payload(self, item: Any, payload: Dict[str, Any]) -> None:
         if payload.get("poster"):
@@ -1184,19 +1493,32 @@ class IPTVManager:
         # display_title / original_title / code are RUNTIME attrs, not model
         # fields: the override table is the source of truth and re-stamps
         # them on every load (the playlist cache payload stays parse-time
-        # state only).
+        # state only). The guide mapping of a live channel (epg_channel,
+        # set_epg_override) is stored and stamped the same way.
         item.display_title = str(payload.get("display_title") or "")
         item.original_title = str(payload.get("original_title") or
                                   payload.get("title") or "")
         item.override_code = str(payload.get("code") or "")
-        item.manual_match = True
+        item.manual_match = any(payload.get(k) for k in self._OVERRIDE_MATCH_KEYS)
+        item.epg_channel = str(payload.get("epg_channel_id") or "")
+        # A logo chosen by hand wins over the playlist's and over the ones
+        # the grid resolves by name (gui.iptv_tab leaves an entry with a
+        # logo_override alone). The logo it replaces is remembered for the
+        # day the choice is taken back.
+        logo = str(payload.get("logo") or "").strip()
+        if logo:
+            if not hasattr(item, "_logo_before_override"):
+                item._logo_before_override = getattr(item, "logo", "") or ""
+            item.logo_override = logo
+            item.logo = logo
 
     def _apply_overrides(self, pl: Playlist) -> None:
-        """Stamp manual overrides onto freshly loaded VOD items (by entry id)."""
+        """Stamp manual overrides onto freshly loaded items (by entry id):
+        VOD metadata, and the guide mapping of live channels."""
         overrides = self.cache.overrides(pl.source_id)
         if not overrides:
             return
-        for i in pl.movies + pl.series:
+        for i in pl.channels + pl.movies + pl.series:
             payload = overrides.get(getattr(i, "id", ""))
             if payload:
                 self._apply_override_payload(i, payload)
@@ -1228,6 +1550,20 @@ class IPTVManager:
         if pl is None:
             return []
         return self.cache.recent(pl.source_id)
+
+    def recent_visible(self, source_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """The recent rows the lists may show: what the source's hide
+        patterns remove is left out here as in every other list (a favorite
+        is never among them). An episode is recorded under its own name and
+        has no entry to hide, so it stays."""
+        pl = self.playlist_for(source_id) if source_id else self.current_playlist()
+        rows = self.recent(source_id)
+        if pl is None:
+            return rows
+        hidden = self._view_of(pl).hidden
+        if hidden:
+            rows = [r for r in rows if r.get("item_id") not in hidden]
+        return rows
 
     # -- durable watch progress ---------------------------------------------
     WATCH_MIN_POSITION = 30.0
@@ -1484,16 +1820,21 @@ class IPTVManager:
         """normalized display name -> guide channel id (rebuilt per guide save)."""
         v = self.epg.channels_version
         if self._epg_map_version != v:
-            from .metadata import IptvOrgLogos
-            m: Dict[str, str] = {}
-            for cid, disp in self.cache.epg_channels():
-                key, _country = IptvOrgLogos._split_country(disp)
-                if key:
-                    m.setdefault(key, cid)
-            self._epg_map = m
+            from .epg_match import GuideIndex
+            # Primaries first, then every other name guides give a channel:
+            # a primary name keeps winning a key it always won (same rows,
+            # same order as before the other names were stored).
+            guide = GuideIndex(self.cache.epg_channel_names())
+            self._epg_guide = guide
+            self._epg_map = {key: ids[0] for key, ids in guide.by_key.items()}
             self._epg_map_version = v
             self._epg_id_cache.clear()
         return self._epg_map
+
+    def _epg_guide_index(self) -> Any:
+        """The :class:`iptv.epg_match.GuideIndex` for the loaded guides."""
+        self._epg_name_map()
+        return self._epg_guide
 
     def _epg_reads_ready(self) -> bool:
         """False only during the one-time background build of the guide index
@@ -1503,44 +1844,75 @@ class IPTVManager:
         so callers get "no guide data" instead for those few seconds."""
         return bool(getattr(self.cache, "epg_index_ready", True))
 
-    def epg_channel_id(self, tvg_id: str, name: str = "") -> str:
+    def epg_channel_id(self, tvg_id: str, name: str = "", item: Any = None) -> str:
         """Resolve a playlist channel to a guide channel id.
 
-        The tvg-id wins when the guide actually carries it; otherwise the
+        A manual mapping on ``item`` (``item.epg_channel``, set by
+        :meth:`set_epg_override`) wins when the guide carries it. Then the
+        tvg-id wins when the guide actually carries it; otherwise the
         channel name is normalized (country prefixes, quality tags and
-        decorations stripped — the same matcher as channel logos) and matched
-        against the guide's own display names, so playlists without usable
-        tvg-ids still get EPG. Results are memoized; '' means no match.
+        decorations stripped — the same matcher as channel logos) and
+        matched against the guide's own display names, so playlists without
+        usable tvg-ids still get EPG; a name that matches no guide channel
+        exactly gets the unambiguous tiers of :mod:`iptv.epg_match`.
+        Results without a manual mapping are memoized; '' means no match.
         """
+        manual = str(getattr(item, "epg_channel", "") or "") if item is not None else ""
         key = tvg_id or name
-        if not key:
-            return ""
-        cached = self._epg_id_cache.get(key)
-        if cached is not None:
-            return cached
+        if not manual:
+            if not key:
+                return ""
+            # The memo is only trusted while it belongs to the current guide:
+            # consulted first, it kept a channel's old answer after a guide
+            # update until an unrelated miss happened to clear it.
+            if self._epg_map_version == self.epg.channels_version:
+                cached = self._epg_id_cache.get(key)
+                if cached is not None:
+                    return cached
         if not self._epg_reads_ready():
             return ""  # deliberately not memoized — re-resolved once indexed
-        cid = ""
-        if tvg_id and self.cache.epg_has_channel(tvg_id):
-            cid = tvg_id
-        elif name:
-            from .metadata import IptvOrgLogos
-            nkey, _country = IptvOrgLogos._split_country(name)
-            cid = self._epg_name_map().get(nkey, "")
-        self._epg_id_cache[key] = cid
+        cid, _how = self._epg_resolve(tvg_id, name, item)
+        if not manual:
+            # The memo is keyed by tvg-id/name and shared between every copy
+            # of a channel — a manual mapping on one copy must never leak
+            # into it, so a mapped channel is resolved on every call.
+            self._epg_id_cache[key] = cid
         return cid
 
-    def epg_now_next_for(self, tvg_id: str, name: str = "") -> Dict[str, Any]:
+    def _epg_resolve(self, tvg_id: str, name: str, item: Any = None) -> tuple:
+        """(guide channel id, how it was found) — the order epg_channel_id
+        documents. ``how`` is 'manual' | 'id' | 'exact' | 'prefix' | 'name'
+        | '' (no guide channel)."""
+        from . import epg_match
+        manual = str(getattr(item, "epg_channel", "") or "") if item is not None else ""
+        if manual and self.cache.epg_has_channel(manual):
+            return manual, epg_match.METHOD_MANUAL
+        if tvg_id and self.cache.epg_has_channel(tvg_id):
+            return tvg_id, epg_match.METHOD_ID
+        if name:
+            return self._epg_guide_index().resolve(name)
+        return "", ""
+
+    def epg_match_method(self, item: Any) -> str:
+        """How ``item``'s guide channel is found — see :meth:`_epg_resolve`
+        ('' until the guide index is ready or when nothing matches)."""
+        if item is None or not self._epg_reads_ready():
+            return ""
+        return self._epg_resolve(getattr(item, "tvg_id", ""), getattr(item, "name", ""),
+                                 item)[1]
+
+    def epg_now_next_for(self, tvg_id: str, name: str = "",
+                         item: Any = None) -> Dict[str, Any]:
         """now/next for a channel, resolving tvg-id or falling back to name."""
-        cid = self.epg_channel_id(tvg_id, name)
+        cid = self.epg_channel_id(tvg_id, name, item)
         if not cid:
             return {"now": "", "next": ""}
         return self.cache.epg_now_next(cid)
 
     def epg_guide_for(self, tvg_id: str, name: str = "", hours: int = 24,
-                      limit: int = 30) -> Dict[str, Any]:
+                      limit: int = 30, item: Any = None) -> Dict[str, Any]:
         """Now/next + the next ``hours`` of programmes — the detail-panel guide."""
-        cid = self.epg_channel_id(tvg_id, name)
+        cid = self.epg_channel_id(tvg_id, name, item)
         if not cid:
             return {"channel_id": "",
                     "now_next": {"now": "", "next": ""}, "programmes": []}
@@ -1550,6 +1922,113 @@ class IPTVManager:
             "now_next": self.cache.epg_now_next(cid, now),
             "programmes": self.cache.epg_programmes(cid, now, now + hours * 3600, limit),
         }
+
+    # -- guide mapping (manual + the Guide Mapping page) ----------------------
+    def set_epg_override(self, item: Any, channel_id: str) -> None:
+        """Map a channel to a guide channel by hand. Stored with the entry's
+        other user overrides (survives refreshes and cache clears — never
+        written into the playlist cache, which stays parse-time state)."""
+        self.set_entry_override(item, {"epg_channel_id": str(channel_id or "")})
+
+    def clear_epg_override(self, item: Any) -> None:
+        """Drop only the manual guide mapping; a poster, a logo or a
+        translation the same entry may have stays."""
+        item = self._live_entry(item)
+        self._clear_override_key(item, "epg_channel_id")
+        item.epg_channel = ""
+
+    def _clear_override_key(self, item: Any, key: str) -> None:
+        """Drop one key of an entry's override; the rest of it stays and is
+        re-applied as it was."""
+        item = self._live_entry(item)
+        sid = self.source_id_of(item)
+        iid = getattr(item, "id", "")
+        merged = dict(self.cache.get_override(sid, iid) or {}) if sid and iid else {}
+        merged.pop(key, None)
+        if sid and iid:
+            if merged:
+                self.cache.add_override(sid, iid, merged)
+            else:
+                self.cache.remove_override(sid, iid)
+        if merged:
+            self._apply_override_payload(item, merged)
+
+    def set_logo_override(self, item: Any, url: str) -> None:
+        """Give a channel the logo the user chose (a picture address). It
+        wins over the playlist's logo and over the logos the grid resolves
+        by name, and survives refreshes like every user override. An empty
+        address takes the choice back."""
+        url = str(url or "").strip()
+        if url:
+            self.set_entry_override(item, {"logo": url})
+        else:
+            self.clear_logo_override(item)
+
+    def clear_logo_override(self, item: Any) -> None:
+        """Back to the playlist's own logo (the grid may then resolve one
+        by name again)."""
+        item = self._live_entry(item)
+        self._clear_override_key(item, "logo")
+        self._drop_logo_override(item)
+
+    @staticmethod
+    def _drop_logo_override(item: Any) -> None:
+        if getattr(item, "logo_override", ""):
+            item.logo = getattr(item, "_logo_before_override", "") or ""
+        item.logo_override = ""
+        if hasattr(item, "_logo_before_override"):
+            del item._logo_before_override
+
+    def epg_guide_name(self, channel_id: str) -> str:
+        """The name the guide lists a channel under ('' when unknown)."""
+        if not channel_id:
+            return ""
+        return self._epg_guide_index().names.get(channel_id, "")
+
+    def epg_guide_has(self, channel_id: str) -> bool:
+        """True when a loaded guide declares this channel (its directory,
+        not its listings — a channel may be listed with nothing on yet)."""
+        return bool(channel_id) and self._epg_guide_index().has(channel_id)
+
+    def epg_candidates(self, name: str, limit: int = 8) -> List[tuple]:
+        """Guide channels plausibly meant by ``name``: (channel id, name)."""
+        return self._epg_guide_index().candidates(name, limit)
+
+    def epg_guide_search(self, query: str, limit: int = 50) -> List[tuple]:
+        """Guide channels whose name contains every word of ``query``."""
+        return self._epg_guide_index().search(query, limit)
+
+    def epg_channel_report(self, pl: Playlist) -> List[tuple]:
+        """``(channel, guide channel id, how)`` for every live channel of a
+        playlist — what the Guide Mapping page lists. Runs where the caller
+        runs it (a worker thread: one indexed guide lookup per channel)."""
+        with _LoadPriorityGuard():
+            out = []
+            for it in pl.channels:
+                cid, how = self._epg_resolve(getattr(it, "tvg_id", ""),
+                                             getattr(it, "name", ""), it)
+                out.append((it, cid, how))
+            return out
+
+    def epg_channel_report_async(self, source_id: str,
+                                 on_done: Callable[[List[tuple]], None]) -> bool:
+        """Build :meth:`epg_channel_report` off the GUI thread; ``False``
+        when the source has no loaded playlist to report on."""
+        pl = self.playlist_for(source_id)
+        if pl is None:
+            return False
+
+        def _worker() -> None:
+            try:
+                rows = self.epg_channel_report(pl)
+            except Exception:
+                logger.exception("guide mapping report failed")
+                rows = []
+            on_done(rows)
+
+        threading.Thread(target=_worker, daemon=True,
+                         name="iptv-epg-report").start()
+        return True
 
     def maybe_refresh_epg(self, max_age_hours: float = 6.0) -> None:
         """Re-fetch stale guides: every loaded playlist's url_tvg + the global URL.
@@ -1567,10 +2046,263 @@ class IPTVManager:
             if age is None or age < cutoff:
                 self.epg.update_async(url)
 
+    # -- stream and source health (iptv.health) ------------------------------
+    # One check never looks at more entries than this, whatever the limits say.
+    STREAM_CHECK_MAX_ITEMS = 500
+    AGENT_CHECK_COOLDOWN = 60.0    # s between two checks the AGENT asked for (they use the provider's quota)
+
+    def _ensure_stream_health_loaded(self) -> None:
+        """Caller holds ``self._lock``."""
+        if self._stream_health_loaded:
+            return
+        self._stream_health_loaded = True
+        try:
+            for r in self.cache.load_stream_health():
+                self._stream_health.setdefault(r["source_id"], {})[r["item_id"]] = {
+                    "status": r["status"], "http": r["http"],
+                    "latency_ms": r["latency_ms"], "detail": r["detail"],
+                    "checked_at": r["checked_at"]}
+        except Exception:
+            logger.exception("stream health cache could not be read")
+
+    def item_health(self, item: Any) -> Optional[Dict[str, Any]]:
+        """The last verdict for one entry, or None.
+
+        Called for every tile and row on the GUI thread: two dict lookups
+        once the verdicts are loaded — no database read per row."""
+        iid = getattr(item, "id", "") or ""
+        if not iid:
+            return None
+        with self._lock:
+            self._ensure_stream_health_loaded()
+            return self._stream_health.get(self.source_id_of(item), {}).get(iid)
+
+    def stream_health(self, source_id: str) -> Dict[str, Dict[str, Any]]:
+        """item id -> last verdict, for one source."""
+        with self._lock:
+            self._ensure_stream_health_loaded()
+            return dict(self._stream_health.get(source_id, {}))
+
+    def stream_health_summary(self, source_id: str) -> Dict[str, Any]:
+        """Counts by status, how many entries were checked and when the
+        latest check of the source was."""
+        with self._lock:
+            self._ensure_stream_health_loaded()
+            rows = self._stream_health.get(source_id, {})
+            counts: Dict[str, int] = {}
+            last = 0.0
+            for row in rows.values():
+                counts[row["status"]] = counts.get(row["status"], 0) + 1
+                last = max(last, row.get("checked_at") or 0.0)
+        return {"counts": counts, "checked": len(rows), "last_checked": last or None}
+
+    def clear_stream_health(self, source_id: Optional[str] = None) -> int:
+        """Forget the verdicts of one source, or of every source."""
+        with self._lock:
+            self._ensure_stream_health_loaded()
+            if source_id is None:
+                self._stream_health = {}
+            else:
+                self._stream_health.pop(source_id, None)
+        try:
+            return self.cache.clear_stream_health(source_id)
+        except Exception:
+            logger.exception("stream health clear failed")
+            return 0
+
+    def account_status(self, source_id: str) -> Optional[Dict[str, str]]:
+        """The Xtream account facts of the last load (expiry, status,
+        connections) — None for other kinds and until the source loaded."""
+        with self._lock:
+            acct = self._accounts.get(source_id)
+            return dict(acct) if acct else None
+
+    def check_streams_async(
+        self,
+        source_id: str,
+        live_limit: int = 100,
+        vod_limit: int = 20,
+        deep: bool = False,
+        only_problems: bool = False,
+        on_result: Optional[Callable[[Any, "health.Verdict"], None]] = None,
+        on_done: Optional[Callable[[Dict[str, Any]], None]] = None,
+        allow_private: Optional[bool] = None,
+        by_agent: bool = False,
+    ) -> bool:
+        """Check a sample of a loaded source's streams, off-thread.
+
+        ``on_result(item, verdict)`` fires per entry and ``on_done(summary)``
+        once at the end, both on worker threads — the GUI marshals. One
+        check runs at a time. Returns False (and starts nothing) when a
+        check is running, the source is not loaded or is switched off; when
+        there is nothing to check ``on_done`` still reports a total of 0.
+
+        Only what the Play tab LISTS is checked (the hide patterns hold).
+        ``allow_private`` False never follows a link into the user's network
+        (the agent's runs: they can be triggered by text the agent read);
+        None keeps the rule of the playlist's own origin. ``by_agent`` runs
+        have a cooldown between them."""
+        with self._lock:
+            if by_agent and time.time() - self._agent_check_at < self.AGENT_CHECK_COOLDOWN:
+                return False
+            if self._health_cancel is not None:
+                return False
+            source = next((s for s in self.sources if s.id == source_id and s.enabled), None)
+            pl = self._playlists.get(source_id)
+            if source is None or pl is None:
+                return False
+            self._ensure_stream_health_loaded()
+            known = self._stream_health.get(source_id, {})
+            live_items = self.items_for(SECTION_LIVE, source_id=source_id)
+            vod_items = self.items_for(SECTION_MOVIES, source_id=source_id)
+            if only_problems:
+                chosen = [i for i in live_items + vod_items
+                          if (known.get(i.id) or {}).get("status") in health.PROBLEM_STATUSES]
+            else:
+                # The same sample all day: a re-run covers the same entries.
+                day = f"{source_id}:{int(time.time()) // 86400}"
+                chosen = (health.sample_items(
+                              live_items, max(0, int(live_limit)), day + ":live")
+                          + health.sample_items(
+                              vod_items, max(0, int(vod_limit)), day + ":vod"))
+            chosen = chosen[:self.STREAM_CHECK_MAX_ITEMS]
+            if by_agent:
+                self._agent_check_at = time.time()
+            cancel = threading.Event()
+            self._health_cancel = cancel
+            total = len(chosen)
+            state: Dict[str, Any] = {"done": 0, "rows": [], "counts": {}, "unchecked": 0}
+
+        def _summary() -> Dict[str, Any]:
+            with self._lock:
+                return {"source_id": source_id, "total": total,
+                        "counts": dict(state["counts"]),
+                        "unchecked": state["unchecked"],
+                        "cancelled": cancel.is_set()}
+
+        def _flush() -> None:
+            with self._lock:
+                rows, state["rows"] = state["rows"], []
+            if rows:
+                try:
+                    self.cache.save_stream_health(rows)
+                except Exception:
+                    logger.exception("stream health save failed")
+
+        def _counted(item: Any, verdict: Optional["health.Verdict"]) -> None:
+            """Record one entry's answer (None = not checked, the check was
+            cancelled) and finish the run when it was the last."""
+            now = time.time()
+            with self._lock:
+                if verdict is None:
+                    state["unchecked"] += 1
+                else:
+                    self._stream_health.setdefault(source_id, {})[item.id] = {
+                        "status": verdict.status, "http": verdict.http,
+                        "latency_ms": verdict.latency_ms, "detail": verdict.detail,
+                        "checked_at": now}
+                    state["counts"][verdict.status] = state["counts"].get(verdict.status, 0) + 1
+                    state["rows"].append((source_id, item.id, verdict.status, verdict.http,
+                                          verdict.latency_ms, verdict.detail, now))
+                done = state["done"] + 1
+                state["done"] = done
+            if verdict is not None and on_result:
+                try:
+                    on_result(item, verdict)
+                except Exception:
+                    logger.exception("stream check on_result raised")
+            if done % 25 == 0:
+                _flush()
+            if done >= total:
+                _flush()
+                summary = _summary()
+                with self._lock:
+                    self._health_cancel = None
+                if on_done:
+                    try:
+                        on_done(summary)
+                    except Exception:
+                        logger.exception("stream check on_done raised")
+
+        def _one(item: Any) -> None:
+            verdict: Optional["health.Verdict"] = None
+            try:
+                if not cancel.is_set():
+                    verdict = health.check_item(item, source, deep=deep,
+                                                allow_private=allow_private,
+                                                is_cancelled=cancel.is_set)
+            except Exception:
+                logger.exception("stream check raised")
+                verdict = health.Verdict(health.SKIPPED, detail="check failed")
+            # A check cut short says nothing about the entry: the verdict it
+            # had before stays.
+            if verdict is not None and verdict.status == health.SKIPPED \
+                    and verdict.detail == "cancelled":
+                verdict = None
+            _counted(item, verdict)
+
+        if not total:
+            with self._lock:
+                self._health_cancel = None
+            if on_done:
+                on_done(_summary())
+            return False
+        for item in chosen:
+            self._health_pool.submit(_one, item)
+        return True
+
+    def cancel_stream_check(self) -> None:
+        """Stop the running check: queued entries are left as they were and
+        the two or three in flight end at their own timeouts."""
+        with self._lock:
+            ev = self._health_cancel
+        if ev is not None:
+            ev.set()
+
+    def stream_check_running(self) -> bool:
+        with self._lock:
+            return self._health_cancel is not None
+
+    def agent_check_blocked(self) -> bool:
+        """Whether a check the AGENT asked for ran too recently for another."""
+        with self._lock:
+            return time.time() - self._agent_check_at < self.AGENT_CHECK_COOLDOWN
+
+    def host_report_async(self, source_id: str,
+                          on_done: Optional[Callable[[Dict[str, Any]], None]] = None) -> bool:
+        """Connect times to the server a source is fetched from, off-thread.
+        ``on_done(report)`` on a worker thread; False when there is no such
+        server (a file or a folder) or no such source."""
+        with self._lock:
+            source = next((s for s in self.sources if s.id == source_id), None)
+        url = health.source_server_url(source) if source is not None else ""
+        if not url:
+            return False
+
+        def _work() -> None:
+            try:
+                report = health.host_report(url)
+            except Exception:
+                logger.exception("host report failed")
+                report = health.HostReport()
+            if on_done:
+                try:
+                    on_done(report.as_dict())
+                except Exception:
+                    logger.exception("host report on_done raised")
+
+        threading.Thread(target=_work, daemon=True, name="iptv-host-report").start()
+        return True
+
     # -- lifecycle -----------------------------------------------------------
     def shutdown(self) -> None:
         for ev in list(self._cancel_flags.values()):
             ev.set()
+        self.cancel_stream_check()
+        try:
+            self._health_pool.shutdown()
+        except Exception:
+            pass
         try:
             self.artwork.shutdown()
         except Exception:
@@ -1735,6 +2467,100 @@ def _rebuild_categories(pl: Playlist) -> None:
                     cats[key] = c
                 c.count += 1
     pl.categories = list(cats.values())
+
+
+# -- view rules (iptv.visibility) ----------------------------------------------
+_NO_RULES = visibility.HideRules()
+
+
+def entry_in(pl: Optional[Playlist], item: Any) -> Optional[Any]:
+    """The entry with ``item``'s id in ``pl`` — live, a film or a series —
+    or None when ``pl`` (or no playlist at all) no longer has it. An episode
+    has no id and comes back as it is."""
+    if item is None:
+        return None
+    iid = getattr(item, "id", "")
+    if not iid:
+        return item
+    if pl is None:
+        return None
+    for entries in (pl.channels, pl.movies, pl.series):
+        for entry in entries:
+            if getattr(entry, "id", "") == iid:
+                return entry
+    return None
+
+
+class _PlaylistView:
+    """What the view rules make of ONE loaded playlist: the entries its
+    source's hide patterns remove, the folder tree that remains (with its
+    counts) and the order of each section. Built once per playlist object
+    and rule change (``IPTVManager._view_of``); never written into the
+    playlist, so the cache, its signature, favorites and history keep every
+    entry."""
+
+    __slots__ = ("playlist", "stamp", "sizes", "hidden", "managed", "cats",
+                 "order", "position", "counts")
+
+    def __init__(self, pl: Playlist, rules: "visibility.HideRules",
+                 sort: str, stamp: int) -> None:
+        self.playlist = pl
+        self.stamp = stamp
+        sections = {
+            SECTION_LIVE: pl.channels,
+            SECTION_MOVIES: pl.movies,
+            SECTION_SERIES: pl.series,
+        }
+        self.sizes = tuple(len(items) for items in sections.values())
+        if rules.active:
+            self.hidden = frozenset(
+                getattr(i, "id", "") for items in sections.values()
+                for i in items if rules.hides(i))
+        else:
+            self.hidden = frozenset()
+        # While no rule touches the playlist, the tab gets the playlist's own
+        # lists exactly as before; otherwise copies of ours (sorted, filtered).
+        self.managed = bool(self.hidden) or bool(sort)
+        self.cats = _visible_categories(sections, self.hidden) if self.hidden else {}
+        self.order: Dict[str, List[Any]] = {}
+        self.position: Dict[str, Dict[str, int]] = {}
+        self.counts: Dict[str, int] = {}
+        for section, items in sections.items():
+            if self.hidden:
+                items = [i for i in items if getattr(i, "id", "") not in self.hidden]
+            ordered = visibility.sort_items(items, sort, section) if sort else items
+            self.order[section] = ordered
+            self.position[section] = (
+                {getattr(i, "id", ""): n for n, i in enumerate(ordered)} if sort else {})
+            self.counts[section] = len(ordered)
+
+    def ordered(self, section: str) -> List[Any]:
+        """The section as the tab lists it."""
+        items = self.order.get(section, [])
+        return list(items) if self.managed else items
+
+
+def _visible_categories(sections: Dict[str, List[Any]],
+                        hidden: frozenset) -> Dict[str, List[Category]]:
+    """:func:`_rebuild_categories` over what the hide patterns leave: the
+    same folder names in the same order with SUBTREE counts — minus the
+    folders the patterns empty. Grouped by section; ``pl.categories`` is
+    not touched."""
+    cats: Dict[tuple, Category] = {}
+    for section, items in sections.items():
+        for it in items:
+            if getattr(it, "id", "") in hidden:
+                continue
+            for name in _group_path_parts(it.group or "Uncategorized"):
+                c = cats.get((section, name))
+                if c is None:
+                    c = Category(name=name, section=section)
+                    cats[(section, name)] = c
+                c.count += 1
+    out: Dict[str, List[Category]] = {}
+    for (section, _name), c in cats.items():
+        out.setdefault(section, []).append(c)
+    return out
 
 
 # Group hierarchies: provider group-titles ("VOD|Movies|Action") and local

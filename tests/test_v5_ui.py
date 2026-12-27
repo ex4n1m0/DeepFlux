@@ -233,3 +233,115 @@ def test_win_taskbar_module_imports_on_posix():
     r = subprocess.run([sys.executable, "-c", code],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-500:]
+
+
+# -- Play menu exports: the warning comes before anything is chosen or written --
+
+def _export_host(qapp, manager):
+    """A bare host carrying the two Play-menu export methods (bound from the
+    real MainWindow) and the Play tab's manager."""
+    import types
+    host = QWidget()
+    host.iptv_tab = types.SimpleNamespace(manager=manager)
+    for name in ("_export_iptv_lineup", "_export_iptv_favorites"):
+        setattr(host, name, types.MethodType(getattr(MainWindow, name), host))
+    return host
+
+
+def _manager(tmp_path, name, *channels):
+    from iptv.manager import IPTVManager
+    from iptv.models import PlaylistSource
+    mgr = IPTVManager(sources=[PlaylistSource(id="s1", name="S1")], tmdb_api_key="",
+                      data_dir=str(tmp_path / name))
+    if channels:
+        from iptv.models import Playlist
+        pl = Playlist(source_id="s1")
+        pl.channels = list(channels)
+        mgr._playlists["s1"] = pl
+    return mgr
+
+
+def _boxes(calls, answer, saved, folder):
+    """Every box the exports can open, patched into a recorded call."""
+    import contextlib
+    from unittest import mock
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    stack = contextlib.ExitStack()
+    for patcher in (
+            mock.patch.object(QMessageBox, "information",
+                              side_effect=lambda *a: calls.append(("info", a[2]))),
+            mock.patch.object(QMessageBox, "question",
+                              side_effect=lambda *a: calls.append(("ask", a[2])) or answer),
+            mock.patch.object(QMessageBox, "warning",
+                              side_effect=lambda *a: calls.append(("warn", a[2]))),
+            mock.patch.object(QFileDialog, "getSaveFileName",
+                              side_effect=lambda *a, **k: calls.append(("save", "")) or (saved, "")),
+            mock.patch.object(QFileDialog, "getExistingDirectory",
+                              side_effect=lambda *a, **k: calls.append(("folder", "")) or folder)):
+        stack.enter_context(patcher)
+    return stack
+
+
+def test_export_lineup_warns_first_and_writes_only_what_was_agreed(qapp, tmp_path):
+    """Both files carry the providers' stream addresses, so the order is
+    fixed: nothing to export → a note and no boxes; something to export →
+    the warning, and only a Yes opens the file box; No or Cancel writes
+    nothing."""
+    from PySide6.QtWidgets import QMessageBox
+    from iptv.models import Channel, make_id
+    loaded = _manager(tmp_path, "loaded", Channel(id=make_id("s1", "News 24"), name="News 24",
+                                                  url="http://x/n.ts", favorite=True))
+    empty = _manager(tmp_path, "empty")
+    try:
+        host = _export_host(qapp, empty)
+        calls = []
+        with _boxes(calls, QMessageBox.No, "", ""):
+            host._export_iptv_lineup()
+            host._export_iptv_favorites()
+        assert [kind for kind, _ in calls] == ["info", "info"]
+        assert "no source is loaded" in calls[0][1] and "favorites first" in calls[1][1]
+
+        host = _export_host(qapp, loaded)
+        target = tmp_path / "lineup.m3u"
+        # Warned, answers No: no file box, nothing written.
+        calls = []
+        with _boxes(calls, QMessageBox.No, str(target), str(tmp_path)):
+            host._export_iptv_lineup()
+            host._export_iptv_favorites()
+        assert [kind for kind, _ in calls] == ["ask", "ask"]
+        assert "username and password" in calls[0][1] and ".strm" in calls[1][1]
+        assert not target.exists() and not (tmp_path / "DeepFlux Favorites").exists()
+        # Yes, then Cancel in the file box / the folder box: nothing written.
+        calls = []
+        with _boxes(calls, QMessageBox.Yes, "", ""):
+            host._export_iptv_lineup()
+            host._export_iptv_favorites()
+        assert [kind for kind, _ in calls] == ["ask", "save", "ask", "folder"]
+        assert not target.exists() and not (tmp_path / "DeepFlux Favorites").exists()
+
+        calls = []
+        with _boxes(calls, QMessageBox.Yes, str(target), str(tmp_path)):
+            host._export_iptv_lineup()
+            host._export_iptv_favorites()
+        assert [kind for kind, _ in calls] == ["ask", "save", "info", "ask", "folder", "info"]
+        assert target.read_text(encoding="utf-8") == (
+            '#EXTM3U\n#EXTINF:-1 group-title="" tvg-logo="",News 24\nhttp://x/n.ts\n')
+        assert "Saved 1 entries" in calls[2][1]
+        assert sorted(os.listdir(tmp_path / "DeepFlux Favorites")) == ["News 24.strm"]
+        written = tmp_path / "DeepFlux Favorites" / "News 24.strm"
+        assert written.read_text(encoding="utf-8") == "http://x/n.ts\n"
+        assert "Saved 1 file(s)" in calls[5][1]
+
+        # A place that cannot be written to is reported, not raised.
+        calls = []
+        blocked = tmp_path / "lineup.m3u"          # a FILE now stands where the folders go
+        with _boxes(calls, QMessageBox.Yes, str(blocked / "out.m3u"), str(blocked / "sub")):
+            host._export_iptv_lineup()
+            host._export_iptv_favorites()
+        assert [kind for kind, _ in calls] == ["ask", "save", "warn", "ask", "folder", "warn"]
+        assert "could not be written" in calls[2][1] and "could not be written" in calls[5][1]
+        assert sorted(os.listdir(tmp_path)) == ["DeepFlux Favorites", "empty", "lineup.m3u",
+                                                "loaded"]
+    finally:
+        loaded.shutdown()
+        empty.shutdown()

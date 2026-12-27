@@ -1459,6 +1459,12 @@ class _FakeIPTVBridge:
     def set_volume(self, level):
         self.calls.append(("volume", level))
 
+    def refresh_guide(self):
+        self.calls.append(("refresh_guide",))
+
+    def refresh_health(self):
+        self.calls.append(("refresh_health",))
+
     def status(self):
         return {"state": "playing", "position": 12.0, "duration": 100.0,
                 "title": "BBC One", "url": "http://stream/bbc"}
@@ -1527,6 +1533,33 @@ def test_iptv_epg_resolves_channel(iptv_setup):
     assert result["success"] is False
 
 
+def test_iptv_epg_follows_a_guide_channel_chosen_by_hand(iptv_setup):
+    """The agent asks the way the Play tab asks: a guide channel chosen by
+    hand wins, then the channel number, then the name. The tool used to read
+    the channel number alone — so a channel the user had re-mapped kept the
+    answer of the guide channel it no longer uses."""
+    tools, bridge, ch, _movie, _series = iptv_setup
+    _with_source(tools, bridge)
+    _with_guide(bridge)
+    manager = bridge.manager
+    asked = []
+    real = manager.epg_now_next_for
+
+    def _for(tvg_id, name="", item=None):
+        asked.append((tvg_id, name, item))
+        return real(tvg_id, name, item)
+    manager.epg_now_next_for = _for
+    manager.epg_now_next = lambda tvg_id: pytest.fail("read the channel number alone")
+    result = tools.call("iptv_epg", {"channel": "bbc one"})
+    assert (result["now"], result["next"]) == ("News at Six", "")
+    assert asked == [("bbc1.uk", "BBC One", ch)]
+    # Re-mapped by hand to another guide channel: that one answers.
+    manager.set_epg_override(ch, "fox.news")
+    result = tools.call("iptv_epg", {"channel": "bbc one"})
+    assert result["now"] == "Fox & Friends" and result["channel"] == "BBC One"
+    assert "http://" not in json.dumps(result), "no stream address leaves the tool"
+
+
 def test_iptv_play_by_query_and_id(iptv_setup):
     tools, bridge, ch, movie, _series = iptv_setup
 
@@ -1580,6 +1613,19 @@ def test_iptv_now_playing(iptv_setup, mock_engine):
     assert result["success"] is True
     assert result["state"] == "playing"
     assert result["title"] == "BBC One"
+    # The stream's address is the provider's (an Xtream one carries the
+    # password) and is of no use to the agent: it stays out of the answer.
+    # A local file's path — which the agent may have chosen itself — stays.
+    stream = {"state": "playing", "position": 1.0, "duration": 2.0, "title": "CNN",
+              "url": "http://bob:s3cret@host:8080/live/bob/s3cret/12.ts"}
+    with patch.object(_bridge, "status", return_value=dict(stream)):
+        result = tools.call("iptv_now_playing", {})
+        assert result["url"] == "" and "s3cret" not in json.dumps(result)
+        assert (result["state"], result["title"]) == ("playing", "CNN")
+    import os
+    local = dict(stream, url=os.path.abspath(__file__))
+    with patch.object(_bridge, "status", return_value=local):
+        assert tools.call("iptv_now_playing", {})["url"] == os.path.abspath(__file__)
 
     cli_tools = ToolRegistry(mock_engine, DeeptorrentConfig())
     result = cli_tools.call("iptv_now_playing", {})
@@ -2318,3 +2364,409 @@ def test_add_download_routes_youtube_to_ytdlp(mock_engine, monkeypatch):
     dl.add_youtube_job.assert_called_once()
     dl.add_job.assert_not_called()
     dl.add_stream_job.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# iptv_check_streams (stream health — iptv.health)
+# ---------------------------------------------------------------------------
+
+def _with_source(tools, bridge):
+    """The iptv_setup fixture's manager holds a playlist for "s1" but no
+    source; the check needs one, in the manager and in the config alike."""
+    from config import IPTVSourceConfig
+    from iptv.models import PlaylistSource
+    bridge.manager.sources = [PlaylistSource(id="s1", name="S1", kind="m3u_url",
+                                            url="http://s.example/p.m3u")]
+    tools.config.iptv.sources = [
+        IPTVSourceConfig(id="s1", name="S1", kind="m3u_url", url="http://s.example/p.m3u")]
+
+
+def test_iptv_check_streams_reports_problems_and_no_address(iptv_setup):
+    from iptv import health
+    tools, bridge, ch, movie, _series = iptv_setup
+    _with_source(tools, bridge)
+
+    def fake(item, *a, **k):
+        if item is ch:
+            # The kind of answer whose exception text carries a URL + password.
+            return health.Verdict(health.DEAD, detail="connection failed")
+        return health.Verdict(health.OK, 200, 90, "MPEG-TS stream")
+    with patch.object(health, "check_item", side_effect=fake):
+        result = tools.call("iptv_check_streams", {"source": "S1", "live": 10, "movies": 10,
+                                                   "wait_seconds": 5})
+    assert result["success"] is True
+    assert (result["checked"], result["ok"], result["problems_found"]) == (2, 1, 1)
+    assert result["source"] == {"id": "s1", "name": "S1"}
+    assert result["problems"] == [{"name": "BBC One", "id": ch.id, "status": "dead",
+                                   "detail": "connection failed"}]
+    assert result["still_running"] is False and "note" not in result
+    assert "http://" not in json.dumps(result), "no stream address leaves the tool"
+    # The Play tab is told to read the record again (its Status column, the
+    # tiles, "Hide dead") — once when the wait ends, once when the run is done.
+    assert [c for c in bridge.calls if c[0] == "refresh_health"] == [("refresh_health",)] * 2
+    # The default source is the active one; the tally shows in the source list.
+    assert tools.call("iptv_list_sources", {})["sources"][0]["stream_check"] == {
+        "checked": 2, "ok": 1, "problems": 1}
+    bridge.manager._agent_check_at = 0.0                      # a minute has passed
+    with patch.object(health, "check_item", return_value=health.Verdict(health.OK)):
+        again = tools.call("iptv_check_streams", {"only_problems": True, "wait_seconds": 5})
+    assert again["problems_found"] == 0 and again["ok"] == 2
+    # The result is the provider's text (channel names, account lines): it
+    # goes back to the model marked as such.
+    assert result.get("_trust") == "untrusted_external_content"
+
+
+def test_iptv_check_streams_limits_and_refusals(iptv_setup):
+    from iptv import health
+    tools, bridge, ch, _movie, _series = iptv_setup
+    _with_source(tools, bridge)
+    # Never more than 50 entries in one call, whatever the arguments say.
+    with patch.object(bridge.manager, "check_streams_async", return_value=False) as run, \
+         patch.object(bridge.manager, "stream_check_running", return_value=False), \
+         patch.object(bridge.manager, "agent_check_blocked", return_value=False) as blocked:
+        result = tools.call("iptv_check_streams", {"live": 500, "movies": 500, "wait_seconds": 0})
+        assert run.call_args.kwargs["live_limit"] == 50
+        assert run.call_args.kwargs["vod_limit"] == 0
+        # The agent's check never follows a link into the user's network, and
+        # is remembered as the agent's.
+        assert run.call_args.kwargs["allow_private"] is False
+        assert run.call_args.kwargs["by_agent"] is True
+        assert result["success"] is False and "not loaded" in result["error"]
+        # One check at a time.
+        bridge.manager.stream_check_running = lambda: True
+        result = tools.call("iptv_check_streams", {"live": 3})
+        assert result["success"] is False and "already running" in result["error"]
+        bridge.manager.stream_check_running = lambda: False
+        # … and not again for a minute after the last one.
+        blocked.return_value = True
+        result = tools.call("iptv_check_streams", {"live": 3})
+        assert result["success"] is False and "less than a minute ago" in result["error"]
+    with pytest.raises(ToolError, match="No unique IPTV source"):
+        tools.call("iptv_check_streams", {"source": "nope"})
+    # A check that is still running when the wait ends says so.
+    import threading
+    release = threading.Event()
+
+    def slow(item, *a, **k):
+        release.wait(10)
+        return health.Verdict(health.OK)
+    bridge.calls.clear()
+    with patch.object(health, "check_item", side_effect=slow):
+        result = tools.call("iptv_check_streams", {"live": 1, "wait_seconds": 1})
+        assert result["still_running"] is True and "still running" in result["note"]
+        # What landed so far reaches the Play tab at once …
+        assert [c for c in bridge.calls if c[0] == "refresh_health"] == [("refresh_health",)]
+        release.set()
+    import time
+    deadline = time.time() + 10
+    while time.time() < deadline and len([c for c in bridge.calls if c[0] == "refresh_health"]) < 2:
+        time.sleep(0.02)
+    # … and the rest does when the run ends, after the answer went out.
+    assert [c for c in bridge.calls if c[0] == "refresh_health"] == [("refresh_health",)] * 2
+
+
+def test_iptv_check_streams_is_read_only_and_labelled():
+    from agent.tools import READ_ONLY_TOOL_NAMES, CONFIRMATION_TOOL_NAMES, UNTRUSTED_RESULT_TOOLS
+    from gui.main_window import MainWindow
+    assert "iptv_check_streams" in READ_ONLY_TOOL_NAMES
+    assert "iptv_check_streams" not in CONFIRMATION_TOOL_NAMES
+    assert "iptv_check_streams" in MainWindow._TOOL_LABELS
+    # What they hand back is the provider's text, not the user's.
+    assert {"iptv_check_streams", "iptv_list_sources"} <= UNTRUSTED_RESULT_TOOLS
+
+
+def test_the_agent_tools_see_only_what_the_play_tab_lists(iptv_setup):
+    """A channel the source's hide patterns remove is not offered to the
+    agent: not for a guide mapping, not to play by its id."""
+    from iptv.models import SECTION_LIVE
+    tools, bridge, ch, _movie, _series = iptv_setup
+    _with_source(tools, bridge)
+    source = bridge.manager.sources[0]
+    assert tools.call("iptv_epg_match", {"channel": "BBC One"})["count"] == 1
+    source.exclude_names = "bbc"
+    bridge.manager.set_sources(bridge.manager.sources)      # the way a settings save applies them
+    assert bridge.manager.items_for(SECTION_LIVE) == []
+    with pytest.raises(ToolError, match="no live channel on show"):
+        tools.call("iptv_epg_match", {"channel": "BBC One"})
+    with pytest.raises(ToolError, match="no live channel on show"):
+        tools.call("iptv_set_epg_match", {"channel": "BBC One", "guide_channel": "x"})
+    hidden = tools.call("iptv_play", {"item_id": ch.id})
+    assert hidden["success"] is False and "No playlist item" in hidden["error"]
+    assert bridge.manager.toggle_favorite(ch) is True
+    assert tools.call("iptv_epg_match", {"channel": "BBC One"})["count"] == 1     # a favorite is never hidden
+    assert bridge.manager.toggle_favorite(ch) is False
+    source.exclude_names = ""
+    bridge.manager.set_sources(bridge.manager.sources)
+    assert tools.call("iptv_epg_match", {"channel": "BBC One"})["count"] == 1
+
+
+# ---------------------------------------------------------------------------
+# iptv_epg_match / iptv_set_epg_match (guide matching — iptv.epg_match)
+# ---------------------------------------------------------------------------
+
+def _with_guide(bridge):
+    """A guide the fixture's channels meet in three different ways: by
+    channel number (BBC One), by a similar name (Fox News), and one a
+    playlist channel can only be pointed at by hand (Discovery Channel)."""
+    import time
+    now = time.time()
+    bridge.manager.cache.save_epg("guide", [
+        {"channel_id": cid, "start": int(now - 60), "end": int(now + 3600),
+         "title": title, "desc": ""}
+        for cid, title in (("bbc1.uk", "News at Six"), ("fox.news", "Fox & Friends"),
+                           ("disc.x", "How It's Made"))
+    ], [("bbc1.uk", "BBC One"), ("fox.news", "FOX News Channel"), ("disc.x", "Discovery Channel")])
+    bridge.manager.epg.channels_version += 1
+
+
+def _more_channels(bridge):
+    """Fox News and Discovery each fit exactly one guide channel by name;
+    Discovery Science fits none and has to be mapped by hand."""
+    from iptv.models import Channel
+    pl = bridge.manager.playlist_for("s1")
+    pl.channels += [
+        Channel(id="s1::ch2", name="Fox News", url="http://stream/fox", group="News"),
+        Channel(id="s1::ch3", name="Discovery", url="http://stream/disc", group="Docs"),
+        Channel(id="s1::ch4", name="Discovery Science", url="http://stream/disc2", group="Docs"),
+    ]
+    return pl
+
+
+def test_iptv_epg_match_reports_how_each_channel_finds_its_guide(iptv_setup):
+    tools, bridge, _ch, _movie, _series = iptv_setup
+    _with_source(tools, bridge)
+    _with_guide(bridge)
+    _more_channels(bridge)
+
+    result = tools.call("iptv_epg_match", {"channel": "BBC One"})
+    assert result["channels"] == [{
+        "channel": "BBC One", "matched_by": "channel number",
+        "guide_channel_id": "bbc1.uk", "guide_channel": "BBC One", "now": "News at Six"}]
+    result = tools.call("iptv_epg_match", {"channel": "Fox News"})
+    assert result["channels"][0]["matched_by"] == "similar name"
+    assert result["channels"][0]["guide_channel"] == "FOX News Channel"
+    assert result["channels"][0]["now"] == "Fox & Friends"
+    # A start of a name lists every channel it fits, best first; the one no
+    # rule fits carries the guide channels that look like it.
+    result = tools.call("iptv_epg_match", {"channel": "discovery"})
+    assert [c["channel"] for c in result["channels"]] == ["Discovery", "Discovery Science"]
+    assert result["channels"][0]["matched_by"] == "similar name"
+    assert result["channels"][1]["matched_by"] == "none"
+    assert result["channels"][1]["suggestions"] == [{"id": "disc.x", "name": "Discovery Channel"}]
+    assert "http://" not in json.dumps(result), "no stream address leaves the tool"
+
+    # The guide's own channel directory.
+    found = tools.call("iptv_epg_match", {"guide_search": "news", "limit": 1})
+    assert found == {"success": True, "guide_channels": [{"id": "fox.news", "name": "FOX News Channel"}],
+                     "count": 1,
+                     # The guide's own names are text from outside (an XMLTV file).
+                     "_trust": "untrusted_external_content"}
+    assert tools.call("iptv_epg_match", {"guide_search": "nothing-here"})["count"] == 0
+
+    # Nothing fits, and the refusals.
+    result = tools.call("iptv_epg_match", {"channel": "No Such Channel"})
+    assert result["success"] is False and "No live channel" in result["error"]
+    with pytest.raises(ToolError, match="channel name, or guide_search"):
+        tools.call("iptv_epg_match", {})
+    with pytest.raises(ToolError, match="No unique IPTV source"):
+        tools.call("iptv_epg_match", {"channel": "BBC One", "source": "nope"})
+
+
+def test_iptv_set_epg_match_maps_clears_and_asks_before_guessing(iptv_setup):
+    tools, bridge, ch, _movie, _series = iptv_setup
+    _with_source(tools, bridge)
+    _with_guide(bridge)
+    pl = _more_channels(bridge)
+    science, discovery = pl.channels[3], pl.channels[2]
+
+    result = tools.call("iptv_set_epg_match", {"channel": "Discovery Science", "guide_channel": "disc.x"})
+    assert result["changed"] is True and result["success"] is True
+    assert result["matched_by"] == "chosen by the user"
+    assert result["_trust"] == "untrusted_external_content"      # channel and guide names
+    assert (result["guide_channel_id"], result["guide_channel"], result["now"]) == (
+        "disc.x", "Discovery Channel", "How It's Made")
+    assert "note" not in result
+    assert science.epg_channel == "disc.x"
+    assert bridge.manager.cache.get_override("s1", science.id) == {"epg_channel_id": "disc.x"}
+    # The Play tab is told on its GUI thread (queued), never touched here.
+    assert bridge.calls[-1] == ("refresh_guide",)
+    # The read tool agrees.
+    assert tools.call("iptv_epg_match", {"channel": "Discovery Science"})["channels"][0][
+        "matched_by"] == "chosen by the user"
+
+    result = tools.call("iptv_set_epg_match", {"channel": "Discovery Science", "clear": True})
+    assert result["changed"] is True and result["matched_by"] == "none"
+    assert science.epg_channel == "" and bridge.manager.cache.get_override("s1", science.id) is None
+    assert tools.call("iptv_set_epg_match", {"channel": "Discovery Science", "clear": True})[
+        "changed"] is False
+    # A mapping that has no listings yet is saved and says so (the channel
+    # then falls back to whatever the automatic rules find).
+    bridge.manager.cache.save_epg("guide2", [], [("empty.x", "The Empty Channel")])
+    bridge.manager.epg.channels_version += 1
+    result = tools.call("iptv_set_epg_match", {"channel": "Discovery", "guide_channel": "empty.x"})
+    assert result["changed"] is True and discovery.epg_channel == "empty.x"
+    assert "no listings" in result["note"] and result["matched_by"] == "similar name"
+    assert bridge.manager.cache.get_override("s1", discovery.id) == {"epg_channel_id": "empty.x"}
+
+
+def test_iptv_set_epg_match_refuses_what_it_cannot_be_sure_of(iptv_setup):
+    tools, bridge, _ch, _movie, _series = iptv_setup
+    _with_source(tools, bridge)
+    _with_guide(bridge)
+    pl = _more_channels(bridge)
+    # Two channels with the very same name: the user maps the right one in
+    # the Guide Mapping page — the tool will not pick one.
+    from iptv.models import Channel
+    pl.channels.append(Channel(id="s1::ch5", name="Discovery", url="http://stream/disc3",
+                               group="Docs"))
+    before = {c.id: getattr(c, "epg_channel", "") for c in pl.channels}
+    assert not bridge.calls
+
+    # Not a channel of the guide; nothing given; a wrong source.
+    with pytest.raises(ToolError, match="is not a channel of the loaded guide"):
+        tools.call("iptv_set_epg_match", {"channel": "Discovery Science", "guide_channel": "nope.x"})
+    with pytest.raises(ToolError, match="guide_channel is required"):
+        tools.call("iptv_set_epg_match", {"channel": "Discovery Science"})
+    with pytest.raises(ToolError, match="No unique IPTV source"):
+        tools.call("iptv_set_epg_match", {"channel": "Discovery Science", "guide_channel": "disc.x",
+                                         "source": "nope"})
+    # The write needs the FULL name: "Discover" is the start of two.
+    with pytest.raises(ToolError, match="No live channel in 'S1' is named 'Discover'"):
+        tools.call("iptv_set_epg_match", {"channel": "Discover", "guide_channel": "disc.x"})
+    with pytest.raises(ToolError, match="2 channels in 'S1' are named 'Discovery'"):
+        tools.call("iptv_set_epg_match", {"channel": "discovery", "guide_channel": "disc.x"})
+    with pytest.raises(ToolError, match="channel is required"):
+        tools.call("iptv_set_epg_match", {"channel": "  "})
+    # Nothing was written by any of the refused calls.
+    assert {c.id: getattr(c, "epg_channel", "") for c in pl.channels} == before
+    assert bridge.manager.cache.overrides("s1") == {}
+    assert not bridge.calls
+
+
+def test_iptv_epg_match_without_a_loaded_source(iptv_setup):
+    tools, bridge, _ch, _movie, _series = iptv_setup
+    _with_source(tools, bridge)
+    bridge.manager._playlists.clear()
+    with pytest.raises(ToolError, match="no loaded channel list"):
+        tools.call("iptv_epg_match", {"channel": "BBC One"})
+    with pytest.raises(ToolError, match="no loaded channel list"):
+        tools.call("iptv_set_epg_match", {"channel": "BBC One", "guide_channel": "x"})
+
+
+def test_iptv_epg_tools_policy_labels_and_prompt():
+    from agent.loop import SYSTEM_PROMPT
+    from agent.tools import CONFIRMATION_TOOL_NAMES, READ_ONLY_TOOL_NAMES
+    from gui.main_window import MainWindow
+    assert "iptv_epg_match" in READ_ONLY_TOOL_NAMES
+    assert "iptv_epg_match" not in CONFIRMATION_TOOL_NAMES
+    assert "iptv_set_epg_match" in CONFIRMATION_TOOL_NAMES
+    assert "iptv_set_epg_match" not in READ_ONLY_TOOL_NAMES
+    assert "iptv_epg_match" in MainWindow._TOOL_LABELS
+    assert "iptv_set_epg_match" in MainWindow._TOOL_LABELS
+    assert "iptv_epg_match" in SYSTEM_PROMPT and "iptv_set_epg_match" in SYSTEM_PROMPT
+    # What they hand back is the provider's and the guide's text, not the user's.
+    from agent.tools import UNTRUSTED_RESULT_TOOLS
+    assert {"iptv_epg_match", "iptv_set_epg_match"} <= UNTRUSTED_RESULT_TOOLS
+    # The progress line names the channel and the guide channel, escaped.
+    fmt = MainWindow._format_tool_args
+    assert fmt(None, "iptv_epg_match", {"channel": "a<b"}) == '"a&lt;b"'
+    assert fmt(None, "iptv_set_epg_match", {"channel": "CNN", "guide_channel": "c&1"}) == \
+        '"CNN" → guide c&amp;1'
+    assert fmt(None, "iptv_set_epg_match", {"channel": "CNN", "clear": True}) == \
+        '"CNN" (automatic again)'
+
+
+# ---------------------------------------------------------------------------
+# hide patterns of a source (iptv.visibility) through the listing tools
+# ---------------------------------------------------------------------------
+
+def test_iptv_tools_do_not_offer_what_a_source_hides(iptv_setup):
+    """A source's hide patterns leave entries out of iptv_list / iptv_search
+    like they leave them out of the Play tab, and the source listing says
+    how many are hidden — or entries would look missing."""
+    from iptv.models import Channel, PlaylistSource
+    tools, bridge, _ch, _movie, _series = iptv_setup
+    _with_source(tools, bridge)
+    pl = bridge.manager.playlist_for("s1")
+    pl.channels.append(Channel(id="s1::ch9", name="BBC Radio", url="http://stream/radio",
+                               group="Radio"))
+    assert tools.call("iptv_list", {"section": "live"})["total"] == 2
+    assert "BBC Radio" in json.dumps(tools.call("iptv_search", {"query": "bbc radio"}))
+
+    tools.config.iptv.sources[0].exclude_groups = "radio"
+    bridge.manager.set_sources([PlaylistSource(id="s1", name="S1", kind="m3u_url",
+                                               url="http://s.example/p.m3u",
+                                               exclude_groups="radio")])
+    listed = tools.call("iptv_list", {"section": "live"})
+    assert listed["total"] == 1 and [i["name"] for i in listed["items"]] == ["BBC One"]
+    assert "BBC Radio" not in json.dumps(tools.call("iptv_search", {"query": "bbc"}))
+    entry = tools.call("iptv_list_sources", {})["sources"][0]
+    assert entry["exclude_groups"] == "radio" and entry["hidden_by_patterns"] == 1
+    assert pl.total == 4 and len(pl.channels) == 2        # the playlist keeps it
+
+
+def test_a_refused_argument_leaves_no_half_update_on_the_source(iptv_setup, monkeypatch):
+    """Whatever can be refused is refused before anything is written. The
+    address used to be stored first, so a bad guide address or section type
+    further on stopped the call with the new address already on the source."""
+    tools, bridge, _ch, _movie, _series = iptv_setup
+    _with_source(tools, bridge)
+    src = tools.config.iptv.sources[0]
+    before = dict(vars(src))
+    saved = []
+    monkeypatch.setattr(tools, "_persist_config", lambda: saved.append(1))
+    new = "http://93.184.216.34/new.m3u"                       # a literal: no name lookup
+    for args, message in (
+            ({"epg_url": "http://10.0.0.1/g.xml"}, "not allowed"),
+            ({"content_type": "films"}, "content_type"),
+            ({"auto_refresh_minutes": "soon"}, None),
+            ({"url": "http://127.0.0.1/x.m3u", "name": "Also renamed"}, "not allowed")):
+        call = {"source": "S1", "url": new, "name": "Renamed"}
+        call.update(args)
+        with pytest.raises(ToolError) as refused:
+            tools.call("iptv_update_source", call)
+        assert vars(src) == before, args                     # nothing of that call was written
+        if message:
+            assert message in str(refused.value)
+    assert saved == []
+    ok = tools.call("iptv_update_source", {"source": "S1", "url": new, "name": "Renamed",
+                                           "epg_url": "http://93.184.216.34/g.xml",
+                                           "content_type": "vod", "auto_refresh_minutes": "30"})
+    assert ok["success"] is True and saved == [1]
+    assert (src.url, src.name, src.epg_url, src.content_type, src.auto_refresh_minutes) == (
+        new, "Renamed", "http://93.184.216.34/g.xml", "vod", 30)
+
+
+def test_the_agent_cannot_hand_a_source_more_patterns_than_the_lists_afford(iptv_setup, monkeypatch):
+    """The Play tab applies a source's hide patterns to every entry each time
+    they change. A longer list is refused whole — never stored cut short,
+    where half a pattern hides more than the whole one — and a refused
+    update leaves the source exactly as it was."""
+    from iptv import visibility
+    tools, bridge, _ch, _movie, _series = iptv_setup
+    _with_source(tools, bridge)
+    monkeypatch.setattr("agent.tools.validate_public_http_url", lambda u: u)   # no name lookup
+    full = ", ".join(f"p{i}" for i in range(visibility.MAX_PATTERNS))
+    added = tools.call("iptv_add_source", {"url": "http://s.example/q.m3u", "name": "Q",
+                                           "exclude_groups": full, "validate": False})
+    assert added["success"] is True, added
+    assert len(added["source"]["exclude_groups"].split(", ")) == visibility.MAX_PATTERNS
+    for field in ("exclude_groups", "exclude_names"):
+        with pytest.raises(ToolError, match=f"At most {visibility.MAX_PATTERNS} hide patterns"):
+            tools.call("iptv_add_source", {"url": "http://s.example/r.m3u", "name": "R",
+                                           field: full + ", one more", "validate": False})
+        # … and a field too long is refused, not cut in the middle of a pattern.
+        with pytest.raises(ToolError, match="too long"):
+            tools.call("iptv_add_source", {"url": "http://s.example/r.m3u", "name": "R",
+                                           field: "ab " * 1000 + "sport", "validate": False})
+    assert len(tools.config.iptv.sources) == 2                     # nothing of that was added
+    # An update is refused before anything else of it is applied.
+    before = dict(vars(tools.config.iptv.sources[0]))
+    with pytest.raises(ToolError, match="At most"):
+        tools.call("iptv_update_source", {"source": "S1", "name": "Renamed", "enabled": False,
+                                          "exclude_names": full + ", one more"})
+    assert vars(tools.config.iptv.sources[0]) == before
+    ok = tools.call("iptv_update_source", {"source": "S1", "name": "Renamed",
+                                           "exclude_names": full})
+    assert ok["success"] is True
+    assert len(ok["source"]["exclude_names"].split(", ")) == visibility.MAX_PATTERNS

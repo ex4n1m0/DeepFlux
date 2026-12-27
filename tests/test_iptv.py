@@ -4417,7 +4417,11 @@ def test_vlc_play_without_headers_sets_no_options():
 
     backend.play("https://cdn.example/file.mp4")
     backend._media.add_option.assert_not_called()
-    backend._instance.set_user_agent.assert_not_called()
+    # No custom User-Agent — but one set for an earlier stream must not stay
+    # either: the default is set every time (the option is the instance's).
+    from iptv import health
+    backend._instance.set_user_agent.assert_called_once_with(
+        "DeepFlux-IPTV", health.DEFAULT_USER_AGENT)
 
 
 def test_probe_duration_missing_file():
@@ -11338,3 +11342,2323 @@ def test_the_save_rule_reads_the_stored_payload_exactly_as_the_loader_builds_it(
             "entries": frozenset({"s::c", "s::t"}), "episodes": frozenset()}
     finally:
         mgr.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# Per-source auto refresh (the source dialog's "Auto-refresh: N min")
+# ---------------------------------------------------------------------------
+
+def test_auto_refresh_due_honours_interval_floor_and_state(tmp_path):
+    """"Auto-refresh: N min" used to be stored and never read. A source is
+    due when its own interval has elapsed since its last refresh FINISHED,
+    never below the 15-minute floor (a refresh is a full playlist download —
+    asking more often only earns rate limits), and nothing is due while a
+    sweep or an auto-refresh worker runs."""
+    from iptv.models import PlaylistSource
+
+    def mk(sid, minutes, enabled=True):
+        return PlaylistSource(id=sid, name=sid, kind="m3u_url",
+                              url=f"http://{sid}/p.m3u",
+                              enabled=enabled, auto_refresh_minutes=minutes)
+    mgr = IPTVManager(sources=[mk("off", 0), mk("hour", 60), mk("five", 5),
+                               mk("gone", 60, enabled=False), mk("never", 60)],
+                      data_dir=str(tmp_path))
+    now = 1_000_000.0
+    try:
+        for s in mgr.sources:
+            mgr._playlists[s.id] = Playlist(source_id=s.id)
+        mgr._last_refresh_done.update({
+            "off": now - 10 * 86400, "hour": now - 59 * 60,
+            "five": now - 14 * 60, "gone": now - 10 * 86400})   # "never": none finished
+        assert mgr.auto_refresh_due(now) == []
+        mgr._last_refresh_done.update({"hour": now - 60 * 60, "five": now - 15 * 60})
+        assert [s.id for s in mgr.auto_refresh_due(now)] == ["hour", "five"]
+        # The floor: "five" is SET to 5 minutes and is due at 15, not before.
+        mgr._last_refresh_done["five"] = now - 5 * 60
+        assert [s.id for s in mgr.auto_refresh_due(now)] == ["hour"]
+        # A refresh of that source already in flight is not started twice.
+        mgr._refresh_events["hour"] = threading.Event()
+        assert mgr.auto_refresh_due(now) == []
+        del mgr._refresh_events["hour"]
+        assert [s.id for s in mgr.auto_refresh_due(now)] == ["hour"]
+        # A running sweep refreshes every source; so does a running worker.
+        for attr in ("_refresh_thread", "_auto_refresh_thread"):
+            gate = threading.Event()
+            setattr(mgr, attr, threading.Thread(target=gate.wait, daemon=True))
+            getattr(mgr, attr).start()
+            try:
+                assert mgr.auto_refresh_due(now) == []
+            finally:
+                gate.set()
+                getattr(mgr, attr).join(5)
+                setattr(mgr, attr, None)
+        # A copy that is not loaded any more (switching a source off drops
+        # it) is never refreshed.
+        del mgr._playlists["hour"]
+        assert mgr.auto_refresh_due(now) == []
+    finally:
+        mgr.shutdown()
+
+
+def test_auto_refresh_async_runs_the_same_refresh_and_publishes(tmp_path):
+    """The worker refreshes what it was given, one source at a time, and
+    publishes each result off-thread like the sweep does; a source that is
+    not configured any more is not started; a refresh that raises leaves the
+    loaded copy on show with the "refresh failed" note; and a second worker
+    is refused while one runs."""
+    from iptv.models import PlaylistSource
+    text_a = '#EXTM3U\n#EXTINF:-1 group-title="News",Film One\nhttp://s/1.mkv\n'
+    text_b = text_a + '#EXTINF:-1 group-title="News",Film Two\nhttp://s/2.mkv\n'
+    src = PlaylistSource(id="s1", name="x", kind="m3u_url", url="http://s/x.m3u",
+                         auto_refresh_minutes=60)
+    mgr = IPTVManager(sources=[src], data_dir=str(tmp_path))
+    got = []
+    try:
+        with mock.patch.object(mgr.epg, "update_async"):
+            with mock.patch.object(mgr, "_download_m3u", return_value=text_a):
+                mgr._load_one(src, None, lambda ok, pl: None, True)
+            assert mgr.playlist_for("s1").total == 1
+            assert mgr.auto_refresh_due() == []          # that refresh just finished
+            mgr._last_refresh_done["s1"] = time.time() - 3600
+            with mock.patch.object(mgr, "_download_m3u", return_value=text_b):
+                assert mgr.auto_refresh_async(
+                    mgr.auto_refresh_due(),
+                    on_done=lambda ok, pl: got.append((ok, pl))) is True
+                mgr._auto_refresh_thread.join(20)
+        assert mgr._auto_refresh_thread is None
+        assert [(ok, pl.total) for ok, pl in got] == [(True, 2)]
+        served = mgr.playlist_for("s1")
+        assert served is got[0][1] and not served.stale
+        assert time.time() - mgr._last_refresh_done["s1"] < 60
+        assert mgr.auto_refresh_due() == []              # the clock starts again
+
+        # A refresh that raises: the loaded copy stays and says so.
+        got.clear()
+        mgr._last_refresh_done["s1"] = time.time() - 3600
+        with mock.patch.object(mgr, "_download_m3u", side_effect=RuntimeError("boom")):
+            assert mgr.auto_refresh_async([src], on_done=lambda ok, pl: got.append((ok, pl)))
+            mgr._auto_refresh_thread.join(20)
+        assert [(ok, pl is served) for ok, pl in got] == [(False, True)]
+        assert served.stale
+
+        # Not configured (removed or switched off): nothing is started.
+        assert mgr.auto_refresh_async([]) is False
+        assert mgr.auto_refresh_async([PlaylistSource(
+            id="zz", name="zz", kind="m3u_url", url="http://zz/p.m3u")]) is False
+
+        # One worker at a time.
+        gate, entered = threading.Event(), threading.Event()
+
+        def _slow(*a, **k):
+            entered.set()
+            gate.wait(20)
+            return text_b
+        mgr._last_refresh_done["s1"] = time.time() - 3600
+        with mock.patch.object(mgr, "_download_m3u", side_effect=_slow):
+            assert mgr.auto_refresh_async([src]) is True
+            try:
+                assert entered.wait(10)
+                assert mgr.auto_refresh_async([src]) is False
+            finally:
+                gate.set()
+                mgr._auto_refresh_thread.join(20)
+    finally:
+        mgr.shutdown()
+
+
+def test_an_auto_refresh_reads_each_source_as_it_is_now_not_as_it_was_when_found_due(tmp_path):
+    """The tick names the sources that are due; the worker runs later. In
+    between, Settings → IPTV may replace a source (another address, other
+    patterns) or switch it off: what is in force NOW is refreshed, never the
+    object the due list was made from — before the worker starts, and still
+    before a source's own turn while an earlier one of the run downloads."""
+    from iptv.models import PlaylistSource
+    text = '#EXTM3U\n#EXTINF:-1 group-title="News",Film One\nhttp://s/1.mkv\n'
+
+    def _source(sid, url, **kw):
+        return PlaylistSource(id=sid, name=sid.upper(), kind="m3u_url", url=url,
+                              auto_refresh_minutes=60, **kw)
+    a, b = _source("a", "http://s/a.m3u"), _source("b", "http://s/b.m3u")
+    mgr = IPTVManager(sources=[a, b], data_dir=str(tmp_path))
+    asked = []
+    try:
+        with mock.patch.object(mgr.epg, "update_async"), \
+             mock.patch.object(mgr, "_download_m3u", side_effect=lambda s, *x, **k: text):
+            for s in (a, b):
+                mgr._load_one(s, None, lambda ok, pl: None, True)
+        mgr._last_refresh_done["a"] = mgr._last_refresh_done["b"] = time.time() - 3600
+        assert mgr.auto_refresh_due() == [a, b]
+        edited_a = _source("a", "http://s/a-NEW.m3u")
+
+        def _download(source, *args, **kw):
+            asked.append(source.url)
+            return text
+
+        # Edited before the worker starts.
+        mgr.set_sources([edited_a, b])
+        with mock.patch.object(mgr, "_download_m3u", side_effect=_download):
+            assert mgr.auto_refresh_async([a, b]) is True            # the objects the tick captured
+            mgr._auto_refresh_thread.join(20)
+        assert asked == ["http://s/a-NEW.m3u", "http://s/b.m3u"]
+
+        # Edited — and switched off — while an earlier source still downloads.
+        asked.clear()
+        mgr._last_refresh_done["a"] = mgr._last_refresh_done["b"] = time.time() - 3600
+        gate, entered = threading.Event(), threading.Event()
+
+        def _slow(source, *args, **kw):
+            asked.append(source.url)
+            if source.url == "http://s/a-NEW.m3u":
+                entered.set()
+                gate.wait(20)
+            return text
+        off_b = _source("b", "http://s/b.m3u", enabled=False)
+        with mock.patch.object(mgr, "_download_m3u", side_effect=_slow):
+            assert mgr.auto_refresh_async([edited_a, b]) is True
+            try:
+                assert entered.wait(10)
+                mgr.set_sources([edited_a, _source("b", "http://s/b-NEW.m3u", enabled=False)])
+            finally:
+                gate.set()
+                mgr._auto_refresh_thread.join(20)
+        assert asked == ["http://s/a-NEW.m3u"]                      # b was switched off: not started
+
+        asked.clear()
+        mgr.set_sources([edited_a, b])                                # b is back (its old object)
+        mgr._last_refresh_done["a"] = mgr._last_refresh_done["b"] = time.time() - 3600
+        with mock.patch.object(mgr, "_download_m3u", side_effect=_slow):
+            assert mgr.auto_refresh_async([edited_a, b]) is True
+            try:
+                assert entered.wait(10)
+                mgr.set_sources([edited_a, _source("b", "http://s/b-NEW.m3u")])
+            finally:
+                gate.set()
+                mgr._auto_refresh_thread.join(20)
+        assert asked == ["http://s/a-NEW.m3u", "http://s/b-NEW.m3u"]
+    finally:
+        mgr.shutdown()
+
+
+def test_auto_refresh_publish_is_quiet_when_nothing_changed(tmp_path):
+    """An auto refresh that brings the same content touches neither the view
+    nor the status line; anything else goes through the one publish path.
+    The tick asks the manager which sources are due and remembers whether
+    each was already flagged "refresh failed"."""
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        assert tab._auto_refresh_timer.isActive() and tab._auto_refresh_timer.interval() == 60_000
+        pl = tab._manager.playlist_for("a")
+        pl.signature = "sig-a"
+        tab._sidebar_sigs["a"] = "sig-a"
+        calls = []
+        with mock.patch.object(tab, "_on_load_done",
+                               lambda ok, p: calls.append((ok, p))):
+            tab._auto_refresh_failed = {"a": False}
+            tab._on_auto_refresh_done(True, pl)              # same content, no note
+            assert calls == []
+            due = [s for s in tab._manager.sources if s.id == "a"]
+            started = []
+            with mock.patch.object(tab._manager, "auto_refresh_due", return_value=due), \
+                 mock.patch.object(tab._manager, "auto_refresh_async", side_effect=(
+                     lambda srcs, on_done=None: started.append((list(srcs), on_done)) or True)):
+                tab._auto_refresh_tick()
+            assert [d.id for d in started[0][0]] == ["a"]
+            assert tab._auto_refresh_failed == {"a": False}
+            # …and the worker's answer reaches the handler through the signal.
+            started[0][1](True, pl)
+            assert calls == []
+            with mock.patch.object(tab._manager, "auto_refresh_due", return_value=[]), \
+                 mock.patch.object(tab._manager, "auto_refresh_async") as start:
+                tab._auto_refresh_tick()
+                start.assert_not_called()
+            pl.stale = True                                 # this refresh failed
+            tab._on_auto_refresh_done(False, pl)
+            assert calls == [(False, pl)]
+            calls.clear()
+            tab._auto_refresh_failed = {"a": True}
+            tab._on_auto_refresh_done(False, pl)   # still failed, nothing new to say
+            assert calls == []
+            other = tab._manager.playlist_for("b")
+            other.signature = "sig-b"
+            tab._on_auto_refresh_done(True, other)     # content this view has not shown
+            assert calls == [(True, other)]
+    finally:
+        try:
+            tab.shutdown()
+            assert not tab._auto_refresh_timer.isActive()
+        finally:
+            tab.deleteLater()
+
+
+# ---------------------------------------------------------------------------
+# Stream check on the Play tab (iptv.health): verdicts on tiles and rows,
+# "✗ Hide dead", the Stream Check page
+# ---------------------------------------------------------------------------
+
+def _health_row(status, detail="x", http=None):
+    return {"status": status, "http": http, "latency_ms": 40,
+            "detail": detail, "checked_at": 1.0}
+
+
+def _no_network(tab):
+    """The tab's workers never reach past this machine: artwork and
+    metadata lookups answer at once with nothing. (A channel without a
+    logo makes the grid look one up by name — a real request otherwise.)"""
+    mgr = tab._manager
+    mgr.fetch_artwork = lambda *a, **k: None
+    mgr.resolve_channel_logo_async = lambda channel, on_done: on_done(channel, "")
+    mgr.resolve_poster_async = lambda item, on_done, **k: on_done(item, "")
+    mgr.resolve_metadata_async = lambda *a, **k: None
+    mgr.resolve_metadata = lambda *a, **k: None      # what the info view asks (Wikipedia is in that chain)
+    return tab
+
+
+def _tab_with_health(tmp_path):
+    """The two-source tab, source "a" holding four channels: the first is
+    dead, the second got a connection-limit answer, the third a server
+    error, the fourth is fine."""
+    tab = _no_network(_iptv_tab_with_two_sources(tmp_path))
+    mgr = tab._manager
+    pl = mgr.playlist_for("a")
+    for i in range(3):
+        pl.channels.append(Channel(id=make_id("a", f"x{i}"), name=f"A {i}",
+                                   url=f"http://a/{i}.ts", group="News",
+                                   section=SECTION_LIVE))
+    dead, limit, err, fine = pl.channels
+    mgr._stream_health["a"] = {
+        dead.id: _health_row("dead", "no answer in time"),
+        limit.id: _health_row("limit", "provider refused another connection", 429),
+        err.id: _health_row("http", "HTTP 502", 502),
+        fine.id: _health_row("ok", "MPEG-TS stream", 200)}
+    mgr._stream_health_loaded = True
+    return tab, pl.channels
+
+
+def _spin_until(app, cond, timeout=10.0):
+    """Turn the event loop until ``cond`` holds (worker answers arrive as
+    queued signals)."""
+    deadline = time.time() + timeout
+    while not cond() and time.time() < deadline:
+        app.processEvents()
+        time.sleep(0.005)
+    app.processEvents()
+    assert cond(), "condition not reached in time"
+
+
+def _close_dialog(dlg):
+    try:
+        dlg.reject()
+    except Exception:
+        pass
+    dlg.deleteLater()
+
+
+def _no_unexpected_boxes(monkeypatch):
+    """A message box the test did not patch for itself fails the test instead
+    of blocking the window's thread forever (a page's OK handler warns before
+    it returns — and offscreen, nobody clicks)."""
+    from PySide6.QtWidgets import QMessageBox
+
+    def _unexpected(*args, **kwargs):
+        raise AssertionError("a message box this test did not expect")
+    for name in ("warning", "information", "critical", "question"):
+        monkeypatch.setattr(QMessageBox, name, _unexpected)
+
+
+def test_hide_dead_leaves_out_what_the_check_found_dead(tmp_path):
+    """"✗ Hide dead" is a view filter like the search box. The dead entries
+    leave the view; a connection-limit or server-error answer says nothing
+    about the channel and stays; the playlist itself is never touched."""
+    tab, items = _tab_with_health(tmp_path)
+    try:
+        mgr = tab._manager
+        assert [tab._is_dead(i) for i in items] == [True, False, False, False]
+        tab._set_content_items(items)
+        assert tab._current_items == items and not tab._hide_dead_btn.isChecked()
+        tab._hide_dead_btn.setChecked(True)
+        assert tab._hide_dead_btn.objectName() == "btn_accent"      # the checked state shows
+        assert tab._current_items == items[1:]
+        tab._hide_dead_btn.setChecked(False)
+        assert tab._current_items == items and tab._hide_dead_btn.objectName() == ""
+        # A new verdict re-applies the filter from what the view was handed —
+        # the manager is not asked again.
+        tab._hide_dead_btn.setChecked(True)
+        with mock.patch.object(mgr, "items_for", side_effect=AssertionError("re-queried")):
+            tab.refresh_health()
+        assert tab._current_items == items[1:]
+        # Everything is still served by the manager: nothing was removed anywhere.
+        tab._hide_dead_btn.setChecked(False)
+        assert len(mgr.items_for(SECTION_LIVE, source_id="a")) == 4
+    finally:
+        _close_tab(tab)
+
+
+def test_list_shows_the_last_verdict_in_a_status_column(tmp_path):
+    """The list's fourth column carries the last stream check's verdict —
+    from the manager's memory, never a database read per row — and is fitted
+    like the Category column: only once the build has ended."""
+    tab, items = _tab_with_health(tmp_path)
+    try:
+        from gui.iptv_tab import _HEALTH_COL, _POPULATE_BATCH
+        from PySide6.QtWidgets import QHeaderView
+        app = _qt_app()
+        lst = tab._list
+        assert _HEALTH_COL == 3 and lst.columnCount() == 4
+        assert lst.horizontalHeaderItem(3).text() == "Status"
+        extra = Channel(id=make_id("a", "z9"), name="Z", url="http://a/z.ts")
+        lst.set_items(list(items) + [extra])
+        _spin_until(app, lambda: lst._populate_pos >= lst._populate_total)
+        assert [lst.item(r, _HEALTH_COL).text() for r in range(5)] == [
+            "Dead", "Busy", "Error 502", "OK", ""]
+        # An unchecked entry shows no verdict at all (never "OK"); problems are red.
+        assert lst.item(0, 3).foreground().color().name() == "#e87060"
+        assert lst.item(3, 3).foreground().color().name() != "#e87060"
+        # A new verdict: only the cell whose text changed is rewritten.
+        mgr = tab._manager
+        mgr._stream_health["a"][items[3].id] = _health_row("missing", "removed from the server", 404)
+        with mock.patch.object(lst, "setItem", wraps=lst.setItem) as set_item:
+            lst.refresh_health()
+        assert [list(c.args[:2]) for c in set_item.call_args_list] == [[3, _HEALTH_COL]]
+        assert lst.item(3, 3).text() == "Gone"
+        assert lst.horizontalHeader().sectionResizeMode(_HEALTH_COL) == QHeaderView.ResizeToContents
+        # …and switched OFF for the duration of a build (quadratic otherwise).
+        many = [Channel(id=make_id("a", f"m{i}"), name=f"M{i}", url="u") for i in range(_POPULATE_BATCH * 3)]
+        lst.set_items(many)
+        assert lst._populate_pos < lst._populate_total
+        assert lst.horizontalHeader().sectionResizeMode(_HEALTH_COL) == QHeaderView.Interactive
+        _spin_until(app, lambda: lst._populate_pos >= lst._populate_total)
+        assert lst.horizontalHeader().sectionResizeMode(_HEALTH_COL) == QHeaderView.ResizeToContents
+    finally:
+        _close_tab(tab)
+
+
+def test_a_dead_tile_is_dim_and_marked_when_painted(tmp_path):
+    """The tile painter asks for the verdict of the tiles it PAINTS — no
+    per-tile bookkeeping on a 78k-row section — and marks a dead one."""
+    app = _qt_app()
+    from PySide6.QtGui import QPixmap, QPainter
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QStyleOptionViewItem
+    from gui.iptv_tab import PosterDelegate
+    tab, items = _tab_with_health(tmp_path)
+    try:
+        grid = tab._grid
+        grid.set_items(list(items))
+        _drain(grid)
+        delegate = grid.itemDelegate()
+        model = grid.model()
+        assert [delegate._is_dead(model.index(r, 0)) for r in range(4)] == [
+            True, False, False, False]
+        # An entry that was never checked is not dead either.
+        tab._manager._stream_health["a"].pop(items[0].id)
+        assert delegate._is_dead(model.index(0, 0)) is False
+        tab._manager._stream_health["a"][items[0].id] = _health_row("dead")
+        pm = QPixmap(120, 160)
+        painter = QPainter(pm)
+        opt = QStyleOptionViewItem()
+        opt.rect = QRect(0, 0, 120, 160)
+        try:
+            with mock.patch.object(PosterDelegate, "_paint_dead_mark",
+                                   wraps=PosterDelegate._paint_dead_mark) as mark:
+                for row in (0, 3):
+                    delegate.paint(painter, opt, model.index(row, 0))
+            assert mark.call_count == 1, "the mark belongs to the dead tile only"
+            # The mark itself, alone, paints without raising.
+            PosterDelegate._paint_dead_mark(painter, QRect(0, 0, 100, 120))
+        finally:
+            painter.end()
+    finally:
+        _close_tab(tab)
+
+
+def test_stream_check_page_lists_answers_and_tells_the_view(tmp_path):
+    """The Stream Check page: a check's answers arrive as rows (through
+    signals), the status line tallies them, the view is told so tiles and
+    rows repaint while the page is still open, and closing the page while a
+    check runs cancels it."""
+    app = _qt_app()
+    from gui.iptv_settings_dialog import IPTVStreamCheckDialog
+    from iptv import health
+    tab, items = _tab_with_health(tmp_path)
+    mgr = tab._manager
+    mgr._stream_health["a"] = {}
+    told = []
+
+    def fake(item, *a, deep=False, **k):
+        if item is items[0]:
+            return health.Verdict(health.DEAD, detail="no answer in time")
+        if item is items[1]:
+            return health.Verdict(health.LIMIT, 429)
+        return health.Verdict(health.OK, 200, 80, "MPEG-TS stream")
+    dlg = None
+    try:
+        with mock.patch.object(health, "check_item", side_effect=fake):
+            dlg = IPTVStreamCheckDialog(tab._config, None, manager=mgr, source_id="a")
+            dlg.health_changed.connect(lambda: told.append("changed"))
+            assert dlg.source.count() == 2 and dlg.source.currentData() == "a"
+            assert (dlg.live_n.value(), dlg.vod_n.value()) == (100, 20)
+            assert dlg.table.columnCount() == 5 and dlg.deep.isChecked() is False
+            dlg.live_n.setValue(10)
+            dlg.vod_n.setValue(0)
+            dlg._start(False)
+            assert dlg._running and dlg.cancel_btn.isEnabled() and not dlg.check_btn.isEnabled()
+            assert not dlg.source.isEnabled() and dlg.progress.isHidden() is False
+            _spin_until(app, lambda: not dlg._running)
+        assert dlg.table.rowCount() == 4
+        assert sorted(dlg.table.item(r, 1).text() for r in range(4)) == [
+            "Connection limit", "Dead", "OK", "OK"]
+        assert dlg.status_lbl.text() == "Checked 4 — 2 OK · 1 problems"
+        assert dlg.check_btn.isEnabled() and not dlg.cancel_btn.isEnabled()
+        assert told == ["changed"], "the view is told while the page is open"
+        assert mgr.item_health(items[0])["status"] == health.DEAD
+        # Problems only: the dead row stays; the OK rows go — and so does
+        # the connection-limit row, which is not a verdict on the channel.
+        dlg.only_problems.setChecked(True)
+        statuses = [dlg.table.item(r, 1).text() for r in range(4)]
+        assert sorted(statuses) == ["Connection limit", "Dead", "OK", "OK"]
+        assert [dlg.table.isRowHidden(r) for r in range(4)] == [
+            s in ("OK", "Connection limit") for s in statuses]
+        dlg.only_problems.setChecked(False)
+        assert not any(dlg.table.isRowHidden(r) for r in range(4))
+        # "Re-check problems" asks for exactly the problems.
+        seen = []
+
+        def ok(item, *a, **k):
+            seen.append(item)
+            return health.Verdict(health.OK, 200)
+        with mock.patch.object(health, "check_item", side_effect=ok):
+            dlg._start(True)
+            _spin_until(app, lambda: not dlg._running)
+        assert seen == [items[0]]
+        assert mgr.stream_health_summary("a")["counts"] == {health.OK: 3, health.LIMIT: 1}
+        # Forget: the source's verdicts go, the view is told.
+        n = len(told)
+        dlg._forget()
+        assert dlg.table.rowCount() == 0
+        assert mgr.stream_health_summary("a")["checked"] == 0
+        assert len(told) == n + 1
+        # Nothing on record and nothing asked: "re-check problems" says so.
+        dlg._start(True)
+        assert "No problems on record" in dlg.status_lbl.text()
+        # Test server: the connect times land in the status line.
+        with mock.patch.object(health, "host_report",
+                               return_value=health.HostReport("a", 80, 5, 1, (10, 30, 20, 25))):
+            dlg._test_server()
+            _spin_until(app, dlg.server_btn.isEnabled)
+        assert dlg.status_lbl.text() == (
+            "Server a: 21 ms average (10–30 ms, spread 7 ms), 4 of 5 connects")
+        # Account line (Xtream): shown, and flagged when it expires within a week.
+        assert dlg.account_lbl.text() == ""
+        exp = int(time.time()) + 3 * 86400
+        mgr._accounts["a"] = {"status": "Active", "exp_date": str(exp),
+                              "active_cons": "1", "max_connections": "2"}
+        dlg._show_account()
+        date = time.strftime("%Y-%m-%d", time.localtime(exp))
+        assert dlg.account_lbl.text() == (
+            f"Account: Active · expires {date} (in 3 days) · 1 of 2 connections in use")
+        assert "e67e22" in dlg.account_lbl.styleSheet()      # the registered warning orange
+        # The provider's own words are painted as plain text, whatever they hold.
+        from PySide6.QtCore import Qt
+        assert dlg.account_lbl.textFormat() == Qt.PlainText
+        mgr._accounts["a"] = {"status": "<b>Bold</b> & <i>more</i>", "active_cons": "1",
+                              "max_connections": "2"}
+        dlg._show_account()
+        assert "<b>Bold</b> & <i>more</i>" in dlg.account_lbl.text()
+        # Closing while a check runs stops the check.
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(item, *a, is_cancelled=None, **k):
+            entered.set()
+            release.wait(10)
+            return health.Verdict(health.SKIPPED, detail="cancelled")
+        with mock.patch.object(health, "check_item", side_effect=slow), \
+             mock.patch.object(mgr, "cancel_stream_check",
+                               wraps=mgr.cancel_stream_check) as cancel:
+            dlg._start(False)
+            _spin_until(app, entered.is_set)
+            dlg.done(0)
+            release.set()
+            _spin_until(app, lambda: not mgr.stream_check_running())
+        assert cancel.call_count == 1
+    finally:
+        if dlg is not None:
+            _close_dialog(dlg)
+        _close_tab(tab)
+
+
+def test_stream_check_page_destroyed_with_its_sources_page_ends_quietly(tmp_path, caplog):
+    """The path in the owner's log (2026-12-28): "Check streams…" on the
+    Sources page, then both pages closed while the check is still finishing.
+    PySide 6.12 destroys a dialog that went through exec() when its last
+    Python reference goes — children included — so the Stream Check page dies
+    with the Sources page. Its last answers are still recorded, and cost not
+    one error line: not the check's, not the server test's."""
+    app = _qt_app()
+    import gc
+    import logging
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QWidget
+    from gui.iptv_settings_dialog import IPTVSourcesDialog, IPTVStreamCheckDialog
+    from iptv import health
+    tab, items = _tab_with_health(tmp_path)
+    mgr = tab._manager
+    host = QWidget()
+    sources = IPTVSourcesDialog(tab._config, host, manager=mgr)
+    gone = []
+    sources.destroyed.connect(lambda: gone.append("sources"))
+    check_in, report_in, release = threading.Event(), threading.Event(), threading.Event()
+    real_exec = IPTVStreamCheckDialog.exec
+
+    def slow_check(item, *a, is_cancelled=None, **k):
+        check_in.set()
+        release.wait(10)
+        return health.Verdict(health.OK, 200)     # lands after the page is gone
+
+    def slow_report(url):
+        report_in.set()
+        release.wait(10)
+        return health.HostReport("a", 80, 5, 0, (10, 30, 20, 25, 15))
+
+    def exec_page(self):                 # the REAL exec: start both, then close the page
+        self.destroyed.connect(lambda: gone.append("page"))
+        QTimer.singleShot(0, lambda: (self._start(False), self._test_server(),
+                                      QTimer.singleShot(400, self.reject)))
+        return real_exec(self)
+
+    caplog.set_level(logging.ERROR, logger="iptv.manager")
+    try:
+        with mock.patch.object(health, "check_item", side_effect=slow_check), \
+             mock.patch.object(health, "host_report", side_effect=slow_report), \
+             mock.patch.object(IPTVStreamCheckDialog, "exec", exec_page):
+            QTimer.singleShot(0, lambda: (
+                setattr(sources, "_selected_source", lambda: tab._config.iptv.sources[0]),
+                sources._check_source()))
+            QTimer.singleShot(2500, sources.reject)
+            sources.exec()
+        assert check_in.is_set() and report_in.is_set(), "the check and the server test ran"
+        # The Sources page is closed and nothing holds it: PySide destroys it
+        # and the page it opened.
+        del sources
+        gc.collect()
+        for _ in range(10):
+            app.processEvents()
+        assert sorted(gone) == ["page", "sources"], "the Stream Check page died with its page"
+        release.set()
+        _spin_until(app, lambda: not mgr.stream_check_running())
+        assert mgr.item_health(items[0])["status"] == health.OK, "the late answer is on record"
+        assert [r.getMessage() for r in caplog.records] == [], "no error line for a page that is gone"
+    finally:
+        release.set()
+        _spin_until(app, lambda: not mgr.stream_check_running())
+        host.deleteLater()
+        _close_tab(tab)
+
+
+def test_answers_that_reach_a_destroyed_page_cost_nothing(tmp_path, caplog):
+    """The other background answers of these pages — cache stats, a finished
+    cache clear, the guide mapping report — reach a page that is gone:
+    nothing is raised into a worker thread and nothing is logged. (_emit
+    itself: True while the page lives, False after.)"""
+    _qt_app()
+    import logging
+    import shiboken6
+    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtWidgets import QMessageBox
+    from config import DeeptorrentConfig
+    from gui import iptv_settings_dialog as pages
+    caplog.set_level(logging.ERROR)
+
+    class _Probe(QObject):
+        x = Signal(object)
+
+    probe, got = _Probe(), []
+    probe.x.connect(got.append)
+    assert pages._emit(probe.x, 1) is True and got == [1]
+    shiboken6.delete(probe)
+    assert pages._emit(probe.x, 2) is False and got == [1]
+
+    class _Stub:
+        """A manager whose answers are held back until the test hands them over."""
+        def __init__(self):
+            self.report = self.clear = None
+            self.stats_calls = 0
+
+        def cache_stats(self):
+            self.stats_calls += 1
+            return {}
+
+        def clear_caches_async(self, on_done):
+            self.clear = on_done
+
+        def epg_channel_report_async(self, source_id, on_done):
+            self.report = on_done
+            return True
+
+    stub = _Stub()
+    caches = pages.IPTVMetadataDialog(DeeptorrentConfig(), None, manager=stub)
+    _spin_until(_qt_app(), lambda: stub.stats_calls >= 1)
+    with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+        caches._clear_caches()
+    assert stub.clear is not None
+    guide = pages.IPTVGuideMappingDialog(DeeptorrentConfig(), None, manager=stub)
+    assert guide._reload() is None and stub.report is not None
+    shiboken6.delete(caches)
+    shiboken6.delete(guide)
+    stub.report([])                                   # the manager does not guard this one
+    stub.clear({"artwork_files": 1, "artwork_bytes": 0, "metadata_rows": 0})
+    caches._refresh_stats()                           # its thread answers into the dead page
+    _spin_until(_qt_app(), lambda: stub.stats_calls >= 2)
+    for _ in range(30):                               # the thread emits after cache_stats returns
+        _qt_app().processEvents()
+        time.sleep(0.01)
+    assert [r.getMessage() for r in caplog.records] == []
+
+
+def test_no_page_signal_is_emitted_straight_from_a_worker_callback():
+    """One rule for every page in the file, easy to break with one new
+    callback: a worker's answer reaches a page through _emit only."""
+    import re
+    from gui import iptv_settings_dialog as pages
+    with open(pages.__file__, encoding="utf-8") as fh:
+        bare = [line.strip() for line in fh
+                if re.search(r"lambda[^:]*:\s*self\.\w+\.emit\(", line)]
+    assert bare == []
+    source = open(pages.__file__, encoding="utf-8").read()
+    # ...and the thread that reads the cache size emits through it too.
+    assert "_emit(self._stats_ready, " in source
+
+
+def test_stream_check_page_without_a_manager_says_so(tmp_path):
+    _qt_app()
+    from gui.iptv_settings_dialog import IPTVStreamCheckDialog
+    from config import DeeptorrentConfig
+    dlg = IPTVStreamCheckDialog(DeeptorrentConfig(), None)
+    try:
+        assert not dlg.check_btn.isEnabled() and not dlg.server_btn.isEnabled()
+        assert dlg.source.count() == 0
+        dlg._start(False)                      # harmless: nothing to run on
+        assert not dlg._running
+        assert "Start the Play tab" in dlg.status_lbl.text()
+    finally:
+        _close_dialog(dlg)
+
+
+def test_sources_table_shows_the_tally_and_the_account(tmp_path):
+    """The Sources page's Status column carries the last check's tally and,
+    for an Xtream account, its state — red when it is not active or about
+    to expire — and its button opens the check page for the selected source."""
+    _qt_app()
+    from gui.iptv_settings_dialog import (IPTVSourcesDialog, IPTVStreamCheckDialog,
+                                          _account_text, _health_summary_text)
+    tab, _items = _tab_with_health(tmp_path)
+    a, b = tab._config.iptv.sources[:2]
+    opened = []
+    dlg = None
+    try:
+        assert _health_summary_text(None, a) == ""
+        assert _health_summary_text(tab._manager, b) == ""            # never checked
+        # dead + server error are problems; the connection-limit answer is not.
+        assert _health_summary_text(tab._manager, a) == "1 OK · 2 problems"
+        tab._manager._accounts[a.id] = {"status": "Active", "exp_date": "1800000000",
+                                        "active_cons": "0", "max_connections": "1"}
+        date = time.strftime("%Y-%m-%d", time.localtime(1800000000))
+        assert _health_summary_text(tab._manager, a) == (
+            f"1 OK · 2 problems  ·  Active · until {date} · 0 of 1 connections in use")
+        assert _account_text(None) == ("", False)
+        assert _account_text({"status": "Banned"})[1] is True
+        assert _account_text({"status": "Active", "exp_date": "0"}) == ("Active", False)
+        assert _account_text({"status": "Active", "exp_date": "junk"})[0] == "Active"
+
+        def _exec(self):
+            opened.append(self)
+            return 0
+        with mock.patch.object(IPTVStreamCheckDialog, "exec", _exec):
+            dlg = IPTVSourcesDialog(tab._config, None, manager=tab._manager)
+            assert dlg.table.columnCount() == 6
+            assert dlg.table.item(0, 4).text().startswith("1 OK · 2 problems")
+            assert dlg.table.item(1, 4).text() == ""
+            dlg.table.selectRow(0)
+            dlg._check_source()
+        assert len(opened) == 1 and opened[0].source.currentData() == a.id
+        _close_dialog(opened[0])
+        # An expired account is red in the table.
+        tab._manager._accounts[a.id] = {"status": "Expired", "exp_date": "1600000000"}
+        dlg._load_sources()
+        assert "Expired" in dlg.table.item(0, 4).text()
+        assert dlg.table.item(0, 4).foreground().color().name() == "#e87060"
+        # Without a manager the column stays empty and the button is off.
+        bare = IPTVSourcesDialog(tab._config, None)
+        try:
+            assert bare.table.item(0, 4).text() == "" and not bare.check_btn.isEnabled()
+        finally:
+            _close_dialog(bare)
+    finally:
+        if dlg is not None:
+            _close_dialog(dlg)
+        _close_tab(tab)
+
+
+def test_the_main_window_hands_the_manager_to_pages_that_want_it(tmp_path):
+    """A page that declares ``wants_manager`` gets the Play tab's manager and
+    its ``health_changed`` reaches the tab; nothing is saved on Cancel."""
+    _qt_app()
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QDialog, QWidget
+    from gui import main_window as mw
+    from gui.iptv_settings_dialog import (IPTVSourcesDialog, IPTVStreamCheckDialog,
+                                          IPTVMetadataDialog)
+    tab, _items = _tab_with_health(tmp_path)
+    seen = []
+    window = QWidget()
+    fake = SimpleNamespace(
+        manager=tab._manager,
+        refresh_health=lambda: seen.append("refresh"),
+        reset_artwork_state=lambda: seen.append("reset"),
+        reload_config=lambda cfg: None)
+    window.config = tab._config
+    window.config_path = str(tmp_path / "cfg.json")
+    window.iptv_tab = fake
+    window._append_agent = lambda text: None
+    try:
+        for cls in (IPTVStreamCheckDialog, IPTVSourcesDialog, IPTVMetadataDialog):
+
+            def _exec(self, _cls=cls):
+                seen.append((_cls.__name__, self._manager is tab._manager))
+                if hasattr(self, "health_changed"):
+                    self.health_changed.emit()
+                return QDialog.Rejected
+            with mock.patch.object(cls, "exec", _exec):
+                mw.MainWindow._open_iptv_page(window, cls)
+        assert [s for s in seen if s != "refresh"] == [
+            ("IPTVStreamCheckDialog", True), ("IPTVSourcesDialog", True),
+            ("IPTVMetadataDialog", True)]
+        assert seen.count("refresh") == 2        # both health pages are wired
+        assert not (tmp_path / "cfg.json").exists()
+    finally:
+        window.deleteLater()
+        _close_tab(tab)
+
+
+def test_the_gui_and_the_checker_share_one_header_rule():
+    """gui.multiview.build_playback_headers is a wrapper around the same
+    function, so a check and a play never disagree about headers."""
+    from gui.multiview import build_playback_headers
+    from iptv import health
+    item = Channel(id="s::2", name="B", url="u", extra={"extvlcopt": "http-user-agent=X/1"})
+    src = PlaylistSource(id="s", name="s", kind="m3u_url", url="u", user_agent="Y/1")
+    assert build_playback_headers(item, src) == health.playback_headers(item, src) == {
+        "User-Agent": "X/1"}
+
+
+# --- guide (EPG) matching: Fix guide + the Guide Mapping page ------------------
+
+def _tab_with_guide(tmp_path):
+    """The two-source tab with a guide on record and four channels of
+    source "a": one met by its channel number, one by a similar name, one
+    no rule fits, and a loop channel (never matched by name)."""
+    tab = _no_network(_iptv_tab_with_two_sources(tmp_path))
+    mgr = tab._manager
+    pl = mgr.playlist_for("a")
+    now = time.time()
+    guide = [("by.id", "The Id Channel"), ("fox.news", "FOX News Channel"),
+             ("disc.x", "Discovery Channel")]
+    mgr.cache.save_epg("guide", [
+        {"channel_id": cid, "start": int(now - 60), "end": int(now + 3600),
+         "title": f"On {cid}", "desc": ""} for cid, _n in guide], guide)
+    mgr.epg.channels_version += 1
+    pl.channels = [
+        Channel(id=make_id("a", "news"), name="News 24", url="http://a/n.ts", tvg_id="by.id",
+                group="News", section=SECTION_LIVE),
+        Channel(id=make_id("a", "fox"), name="Fox News", url="http://a/f.ts", group="News",
+                section=SECTION_LIVE),
+        Channel(id=make_id("a", "sci"), name="Discovery Science", url="http://a/s.ts",
+                group="Docs", section=SECTION_LIVE),
+        Channel(id=make_id("a", "loop"), name="24/7: Discovery", url="http://a/l.ts",
+                group="Docs", section=SECTION_LIVE),
+    ]
+    return tab, pl.channels
+
+
+def test_channel_info_view_offers_fix_guide_and_applies_the_choice(tmp_path):
+    """The channel info view has "Fix guide…" for live channels only. Its
+    picker is opened for the channel on show; a choice is stored as a user
+    override, drawn at once, and the tab is told so the tiles re-ask."""
+    _qt_app()
+    from PySide6.QtWidgets import QDialog
+    from gui.iptv_settings_dialog import GuidePickerDialog
+    tab, (news, fox, sci, _loop) = _tab_with_guide(tmp_path)
+    mgr = tab._manager
+    told = []
+    try:
+        panel = tab._detail
+        panel.guide_changed.connect(lambda: told.append("changed"))
+        panel.show_item(sci)
+        assert panel.guide_btn.isVisibleTo(panel)
+        assert panel.synopsis.text() == "No guide data for this channel."
+        panel.show_item(fox)
+        assert "On fox.news" in panel.synopsis.text()
+        assert panel.guide_btn.isVisibleTo(panel)      # the schedule may be the wrong one
+        # Not for movies, series, recent VOD rows or local files.
+        panel.show_item(_movie_item())
+        assert not panel.guide_btn.isVisibleTo(panel)
+        panel.show_item(Channel(id="a::v", name="Film", url="http://x/f.mp4",
+                                section=SECTION_MOVIES))
+        assert not panel.guide_btn.isVisibleTo(panel)
+        panel.show_item(Channel(id="a::loc", name="Home clip", url="http://x/h.mp4",
+                                section=SECTION_LIVE, extra={"local_file": True}))
+        assert not panel.guide_btn.isVisibleTo(panel)
+
+        # The picker is opened for the channel on show, with its suggestions.
+        opened = []
+
+        def _pick(self):
+            opened.append(self)
+            self.channel_id = "disc.x"
+            return QDialog.Accepted
+
+        def _cancelled(self):
+            opened.append(self)
+            return QDialog.Rejected
+
+        panel.show_item(sci)
+        with mock.patch.object(GuidePickerDialog, "exec", _pick):
+            panel._on_fix_guide()
+        assert len(opened) == 1
+        assert opened[0].picker._ids == ["disc.x"]
+        assert not opened[0].auto_btn.isEnabled()      # nothing chosen yet
+        assert sci.epg_channel == "disc.x"
+        assert mgr.cache.get_override("a", sci.id) == {"epg_channel_id": "disc.x"}
+        assert "On disc.x" in panel.synopsis.text()
+        assert told == ["changed"]
+        # A new picker offers the way back; Cancel changes nothing.
+        with mock.patch.object(GuidePickerDialog, "exec", _cancelled):
+            panel._on_fix_guide()
+        assert len(opened) == 2 and opened[1].auto_btn.isEnabled()
+        assert sci.epg_channel == "disc.x" and told == ["changed"]
+
+        def _clear(self):
+            self.cleared = True
+            return QDialog.Accepted
+
+        with mock.patch.object(GuidePickerDialog, "exec", _clear):
+            panel._on_fix_guide()
+        assert sci.epg_channel == "" and not mgr.cache.get_override("a", sci.id)
+        assert panel.synopsis.text() == "No guide data for this channel."
+        assert told == ["changed", "changed"]
+        # A chosen guide channel that has no listings yet says so by name.
+        mgr.cache.save_epg("guide", [{"channel_id": "by.id", "start": 1, "end": 2,
+                                      "title": "t", "desc": ""}],
+                           [("empty.x", "The Empty Channel")])
+        mgr.epg.channels_version += 1
+        mgr.set_epg_override(sci, "empty.x")
+        panel.show_item(sci)
+        assert panel.synopsis.text() == (
+            "No guide data for the channel you chose — pick another with Fix guide.")
+        assert panel.guide_btn.isVisibleTo(panel)
+    finally:
+        _close_tab(tab)
+
+
+def test_the_tab_refreshes_its_guide_lines_on_request(tmp_path):
+    """A mapping changed in the info view, a settings page or by the agent:
+    the grid tiles and the list rows ask for their Now line again. The
+    agent bridge marshals that onto the GUI thread and redraws an open
+    channel info view."""
+    app = _qt_app()
+    from gui.iptv_tab import AgentIPTVBridge
+    tab, (_news, _fox, sci, _loop) = _tab_with_guide(tmp_path)
+    asked = []
+    redrawn = []
+    try:
+        with mock.patch.object(tab._grid, "_update_epg_tiles",
+                               side_effect=lambda full=False: asked.append(("grid", full))), \
+             mock.patch.object(tab._list, "_refresh_visible_epg",
+                               side_effect=lambda: asked.append("list")), \
+             mock.patch.object(tab._detail, "show_item",
+                               side_effect=lambda item: redrawn.append(item)):
+            tab.refresh_guide()
+            assert asked == [("grid", True), "list"]
+            # The info view's own fix tells the tab the same way.
+            asked.clear()
+            tab._manager.set_epg_override(sci, "disc.x")
+            tab._detail.guide_changed.emit()
+            assert asked == [("grid", True), "list"]
+            # The agent's bridge: a queued signal, then the same two calls —
+            # and a redraw only when the info view shows a channel.
+            asked.clear()
+            bridge = AgentIPTVBridge(tab)
+            bridge.refresh_guide()
+            _spin_until(app, lambda: len(asked) == 2)
+            assert asked == [("grid", True), "list"] and redrawn == []
+            asked.clear()
+            tab._detail.show()
+            tab._detail.show_item(sci)      # mocked above: record it as shown by hand
+            tab._detail._current = sci
+            redrawn.clear()
+            bridge.refresh_guide()
+            _spin_until(app, lambda: len(redrawn) == 1)
+            assert asked == [("grid", True), "list"] and redrawn == [sci]
+            # … not for a movie on show.
+            tab._detail.show_item(_movie_item())
+            tab._detail._current = _movie_item()
+            redrawn.clear()
+            bridge.refresh_guide()
+            _spin_until(app, lambda: len(asked) == 4)
+            assert redrawn == []
+            # The agent's stream check: its answers reach the Status column
+            # and "Hide dead" the same way — one queued call of the tab's.
+            with mock.patch.object(tab._list, "refresh_health") as list_refresh:
+                bridge.refresh_health()
+                _spin_until(app, lambda: list_refresh.called)
+                assert list_refresh.call_count == 1
+    finally:
+        tab._detail.hide()
+        _close_tab(tab)
+
+
+def test_guide_mapping_page_lists_how_channels_find_their_guide(tmp_path):
+    """The Guide Mapping page builds its report off the GUI thread, lists
+    how every channel finds its guide, and maps or unmaps the selected one —
+    a stored user override each time, the tab told at once."""
+    app = _qt_app()
+    from gui.iptv_settings_dialog import IPTVGuideMappingDialog, _guide_method_text
+    tab, (news, _fox, sci, _loop) = _tab_with_guide(tmp_path)
+    mgr = tab._manager
+    told = []
+    dlg = None
+    try:
+        assert _guide_method_text("") == ""
+        assert [_guide_method_text(h) for h in ("manual", "id", "exact", "prefix", "name")] == [
+            "Chosen by you", "Channel number", "Name", "Name (after a pack prefix)", "Similar name"]
+        dlg = IPTVGuideMappingDialog(tab._config, None, manager=mgr, source_id="a")
+        dlg.guide_changed.connect(lambda: told.append("changed"))
+        # Every hint label of these pages is plain text, whatever it looks
+        # like: they carry what a provider and a guide wrote (an account
+        # status, channel names, the guide's own names) — a name like
+        # <img src='file:///…'> must never be read as markup.
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QLabel
+        from gui.iptv_settings_dialog import GuidePickerDialog
+        picker = GuidePickerDialog(mgr, Channel(id="a::x", name="<img src='file:///C:/x.png'>",
+                                                url="http://x/x.ts", section=SECTION_LIVE))
+        try:
+            hints = [l for d in (dlg, picker) for l in d.findChildren(QLabel)
+                     if l.objectName() == "hint"]
+            assert len(hints) >= 4 and all(l.textFormat() == Qt.PlainText for l in hints)
+            assert "<img" in picker.findChildren(QLabel)[0].text()
+        finally:
+            _close_dialog(picker)
+        assert dlg.source.count() == 2 and dlg.source.currentData() == "a"
+        _spin_until(app, lambda: dlg._queue and dlg._next == len(dlg._queue))
+        assert dlg.table.rowCount() == 4
+        assert {dlg.table.item(r, 0).text(): [dlg.table.item(r, c).text() for c in (1, 2)]
+                for r in range(4)} == {
+            "News 24": ["The Id Channel", "Channel number"],
+            "Fox News": ["FOX News Channel", "Similar name"],
+            "Discovery Science": ["", "No guide"],
+            "24/7: Discovery": ["", "No guide"],
+        }
+        no_guide = [r for r in range(4) if dlg.table.item(r, 2).text() == "No guide"]
+        assert all(dlg.table.item(r, 1).foreground().color().name() == "#e87060" for r in no_guide)
+        assert dlg.status_lbl.text() == (
+            "4 channels · 1 by channel number · 1 by name · 0 chosen by you · 2 with no guide")
+
+        # The filters: "No guide" keeps the two without one; the search box
+        # narrows further. (The table fills in timer turns after each change.)
+        dlg.filter.setCurrentIndex(1)
+        _spin_until(app, lambda: dlg._queue and dlg._next == len(dlg._queue))
+        assert [dlg.table.item(r, 0).text() for r in range(dlg.table.rowCount())] == [
+            "Discovery Science", "24/7: Discovery"]
+        dlg.search.setText("sci")
+        _spin_until(app, lambda: dlg._queue and dlg._next == len(dlg._queue))
+        assert dlg.table.rowCount() == 1 and dlg.table.item(0, 0).text() == "Discovery Science"
+        dlg.search.clear()
+        dlg.filter.setCurrentIndex(0)
+        _spin_until(app, lambda: dlg._queue and dlg._next == len(dlg._queue))
+        assert dlg.table.rowCount() == 4
+
+        # Selecting a row shows the guide channels that look like it.
+        dlg.table.selectRow(2)
+        assert dlg._selected is sci and dlg.picker._ids == ["disc.x"]
+        assert dlg.picker.results.item(0).text() == "Discovery Channel  ·  disc.x"
+        assert not dlg.clear_btn.isEnabled()
+        dlg.table.clearSelection()
+        assert dlg._selected is None
+        dlg._map("disc.x")
+        assert getattr(sci, "epg_channel", "") == ""   # nothing selected: nothing written
+        assert told == []
+
+        dlg.table.selectRow(2)
+        dlg._map("disc.x")
+        assert sci.epg_channel == "disc.x"
+        assert mgr.cache.get_override("a", sci.id) == {"epg_channel_id": "disc.x"}
+        assert told == ["changed"]
+        assert [dlg.table.item(2, c).text() for c in (1, 2)] == ["Discovery Channel", "Chosen by you"]
+        assert dlg.clear_btn.isEnabled()
+        assert dlg.status_lbl.text() == (
+            "4 channels · 1 by channel number · 1 by name · 1 chosen by you · 1 with no guide")
+        # The picker ticks the guide channel now in use; its search box
+        # reaches the whole guide directory.
+        dlg.picker.query.setText("disc")
+        _spin_until(app, lambda: dlg.picker._ids == ["disc.x"])
+        assert dlg.picker.results.item(0).text() == "✓  Discovery Channel  ·  disc.x"
+        dlg.picker.query.setText("fox")
+        _spin_until(app, lambda: dlg.picker._ids == ["fox.news"])
+        assert dlg.picker.results.item(0).text() == "FOX News Channel  ·  fox.news"
+        dlg.picker._pick_row()
+        assert sci.epg_channel == "fox.news" and told == ["changed", "changed"]
+        assert "FOX News Channel" in dlg.table.item(2, 1).text()
+        # "No guide" now leaves this row; "Chosen by you" holds it alone.
+        filled = lambda: dlg._queue and dlg._next == len(dlg._queue)      # noqa: E731
+        dlg.filter.setCurrentIndex(1)
+        _spin_until(app, filled)
+        assert dlg.table.rowCount() == 1 and dlg.table.item(0, 0).text() == "24/7: Discovery"
+        dlg.filter.setCurrentIndex(2)
+        _spin_until(app, filled)
+        assert dlg.table.rowCount() == 1 and dlg.table.item(0, 0).text() == "Discovery Science"
+        dlg.filter.setCurrentIndex(0)
+        _spin_until(app, filled)
+        # Back to the automatic match: the row says what the rules find.
+        dlg.table.selectRow(2)
+        dlg._clear()
+        assert sci.epg_channel == "" and not mgr.cache.get_override("a", sci.id)
+        assert [dlg.table.item(2, c).text() for c in (1, 2)] == ["", "No guide"]
+        assert not dlg.clear_btn.isEnabled() and told == ["changed"] * 3
+        # A report for a source left meanwhile is dropped.
+        rows = dlg._rows
+        dlg._on_report((dlg._gen - 1, []))
+        assert dlg._rows is rows
+        # Closing the page tells the tab once more only if something changed.
+        told.clear()
+        dlg._touched = False
+        dlg.guide_changed.emit()
+        assert told == ["changed"]
+    finally:
+        if dlg is not None:
+            _close_dialog(dlg)
+        _close_tab(tab)
+
+
+def test_guide_mapping_page_without_a_manager_says_so():
+    _qt_app()
+    from config import DeeptorrentConfig
+    from gui.iptv_settings_dialog import IPTVGuideMappingDialog, IPTV_SETTINGS_PAGES
+    dlg = IPTVGuideMappingDialog(DeeptorrentConfig(), None)
+    try:
+        assert not dlg.picker.use_btn.isEnabled() and not dlg.clear_btn.isEnabled()
+        assert "Start the Play tab" in dlg.status_lbl.text()
+        dlg._reload()
+        assert "Start the Play tab" in dlg.status_lbl.text()
+        dlg._map("x")
+        dlg._clear()
+    finally:
+        _close_dialog(dlg)
+    names = [name for name, _cls in IPTV_SETTINGS_PAGES]
+    assert "Guide Mapping…" in names and names.index("Guide Mapping…") == 2
+
+
+def test_the_main_window_wires_the_guide_mapping_page(tmp_path):
+    """The Guide Mapping page gets the Play tab's manager, and a mapping it
+    changed reaches the tab's guide refresh."""
+    _qt_app()
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QDialog, QWidget
+    from gui import main_window as mw
+    from gui.iptv_settings_dialog import IPTVGuideMappingDialog
+    tab, _items = _tab_with_guide(tmp_path)
+    seen = []
+    window = QWidget()
+    fake = SimpleNamespace(
+        manager=tab._manager,
+        refresh_guide=lambda: seen.append("guide"),
+        refresh_health=lambda: seen.append("health"),
+        reset_artwork_state=lambda: None,
+        reload_config=lambda cfg: None)
+    window.config = tab._config
+    window.config_path = str(tmp_path / "cfg.json")
+    window.iptv_tab = fake
+    window._append_agent = lambda text: None
+    try:
+        def _exec(self):
+            seen.append(self._manager is tab._manager)
+            self.guide_changed.emit()
+            return QDialog.Rejected
+
+        with mock.patch.object(IPTVGuideMappingDialog, "exec", _exec):
+            mw.MainWindow._open_iptv_page(window, IPTVGuideMappingDialog)
+        assert seen == [True, "guide"]
+        assert not (tmp_path / "cfg.json").exists()
+    finally:
+        window.deleteLater()
+        _close_tab(tab)
+
+
+# --- hide patterns per source + list order (iptv.visibility) -------------------
+
+def _tab_with_patterns(tmp_path):
+    """The two-source tab with three more channels in source "a": a radio
+    one (channel number 10), a news one (number 2) and a shop one."""
+    from iptv.manager import _rebuild_categories
+    tab = _no_network(_iptv_tab_with_two_sources(tmp_path))
+    tab._refresh = lambda: None             # the sweep is not what is under test
+    pl = tab._manager.playlist_for("a")
+    pl.channels += [
+        Channel(id=make_id("a", "r1"), name="Radio Marte", url="http://a/r.ts", group="Radio",
+                section=SECTION_LIVE, extra={"tvg-chno": "10"}),
+        Channel(id=make_id("a", "n1"), name="News 24", url="http://a/n.ts", group="News",
+                section=SECTION_LIVE, extra={"tvg-chno": "2"}),
+        Channel(id=make_id("a", "s1"), name="Shop TV", url="http://a/s.ts", group="Shop",
+                section=SECTION_LIVE),
+    ]
+    _rebuild_categories(pl)
+    tab._current_source_id = "a"
+    tab._current_section = SECTION_LIVE
+    return tab, pl
+
+
+def _shown(tab):
+    return [getattr(i, "name", "") for i in tab._current_items]
+
+
+def test_hide_patterns_reach_the_tab_through_a_settings_reload(tmp_path):
+    """The patterns are a setting of the source: a settings OK hands them to
+    the manager, the tree's counts and the folder on show follow at once, and
+    a later publish of unchanged content does not pass as "nothing to do"."""
+    _qt_app()
+    tab, pl = _tab_with_patterns(tmp_path)
+    try:
+        tab._show_section(SECTION_LIVE, source_id="a")
+        assert _shown(tab) == ["a chan", "Radio Marte", "News 24", "Shop TV"]
+        tab._rebuild_sidebar()
+        assert tab._tree.topLevelItem(0).text(0) == "Provider A (4)"
+        live = _child_by_key(tab._tree.topLevelItem(0), ("a", SECTION_LIVE, ""))
+        assert [live.child(i).text(0) for i in range(live.childCount())] == [
+            "News (2)", "Radio (1)", "Shop (1)"]
+
+        rebuilds = []
+        real = tab._rebuild_sidebar
+
+        def counted(*a, **k):
+            rebuilds.append(a)
+            return real(*a, **k)
+
+        tab._rebuild_sidebar = counted
+        pl.signature = "same"
+        tab._on_load_done(True, pl)            # a first publish records the content skip …
+        assert tab._sidebar_sigs["a"] == "same"
+        n0 = len(rebuilds)
+        tab._on_load_done(True, pl)            # … and an identical republish is skipped
+        assert len(rebuilds) == n0
+        tab._config.iptv.sources[0].exclude_groups = "radio"
+        tab.reload_config(tab._config)
+        assert len(rebuilds) == n0 + 1
+        # The sidebar says what the pattern hides — a pattern set by the
+        # agent is visible without opening the source's settings.
+        assert tab._tree.topLevelItem(0).text(0) == "Provider A (3) — 1 hidden"
+        live = _child_by_key(tab._tree.topLevelItem(0), ("a", SECTION_LIVE, ""))
+        assert [live.child(i).text(0) for i in range(live.childCount())] == [
+            "News (2)", "Shop (1)"]
+        assert _shown(tab) == ["a chan", "News 24", "Shop TV"]
+        assert tab._manager.hidden_count("a") == 1 and len(pl.channels) == 4
+        # The skip is gone: the same objects, the same signature — and
+        # still a rebuild, because what they list is not what it was.
+        tab._on_load_done(True, pl)
+        assert len(rebuilds) == n0 + 2
+        assert tab._tree.topLevelItem(0).text(0) == "Provider A (3) — 1 hidden"
+        # An OK that changes nothing else does not rebuild again …
+        n = len(rebuilds)
+        tab.reload_config(tab._config)
+        assert len(rebuilds) == n
+        # … and taking the pattern back off shows the radio channel again.
+        tab._config.iptv.sources[0].exclude_groups = ""
+        tab.reload_config(tab._config)
+        assert len(rebuilds) == n + 1
+        assert _shown(tab) == ["a chan", "Radio Marte", "News 24", "Shop TV"]
+        assert tab._tree.topLevelItem(0).text(0) == "Provider A (4)"
+    finally:
+        _close_tab(tab)
+
+
+def test_a_search_scoped_to_a_whole_source_offers_what_its_lists_do(tmp_path):
+    """With the scope switch on and the tree's source node as the scope, the
+    search runs over everything the source lists — hidden entries left out
+    as in every list, in the order the lists have on show. (It used to run
+    over the playlist's raw lists: a hidden entry was offered, and the order
+    ignored the sort mode.)"""
+    _qt_app()
+    tab, _pl = _tab_with_patterns(tmp_path)
+    try:
+        tab._config.iptv.sources[0].exclude_groups = "shop"
+        tab._config.ui_iptv_sort = "name"
+        tab.reload_config(tab._config)
+        assert tab._manager.sort_mode == "name"
+        tab._scope_key = ("a", "", "")                    # the source node
+        tab._scope_btn.setChecked(True)
+        tab._on_search("e")                    # "e" in these names and in the group "News"
+        assert _shown(tab) == ["a chan", "News 24", "Radio Marte"]   # not "Shop TV" (hidden); by name
+        assert "3 match(es)" in tab._status_lbl.text()
+        tab._on_search("shop")
+        assert _shown(tab) == [] and "0 match(es)" in tab._status_lbl.text()
+    finally:
+        _close_tab(tab)
+
+
+def test_recently_watched_in_the_tab_leaves_out_what_the_patterns_hide(tmp_path):
+    """The "Recently Watched" pane, its count on the tree and a search scoped
+    to it offer what the source's hide patterns leave — like every other list."""
+    _qt_app()
+    from iptv.models import SECTION_RECENT
+    tab, pl = _tab_with_patterns(tmp_path)
+    try:
+        for ch in pl.channels:
+            tab._manager.record_recent(ch)
+        tab._config.iptv.sources[0].exclude_groups = "shop"
+        tab.reload_config(tab._config)
+        assert tab._section_count(SECTION_RECENT, "a") == 3
+        tab._show_section(SECTION_RECENT, source_id="a")
+        assert sorted(_shown(tab)) == ["News 24", "Radio Marte", "a chan"]
+        tab._scope_key = ("a", SECTION_RECENT, "")
+        tab._scope_btn.setChecked(True)
+        tab._on_search("shop")
+        assert _shown(tab) == []
+    finally:
+        _close_tab(tab)
+
+
+def test_a_favorite_toggled_under_hide_patterns_refreshes_the_view(tmp_path):
+    _qt_app()
+    tab, pl = _tab_with_patterns(tmp_path)
+    try:
+        tab._config.iptv.sources[0].exclude_groups = "radio"
+        tab.reload_config(tab._config)
+        radio = pl.channels[1]
+        assert radio not in tab._current_items
+        # Favoriting a hidden entry from anywhere shows it (a favorite is
+        # never hidden) — the view widgets tell the tab they toggled one.
+        tab._manager.toggle_favorite(radio)
+        tab._grid.favorite_toggled.emit(radio)
+        assert _shown(tab) == ["a chan", "Radio Marte", "News 24", "Shop TV"]
+        tab._manager.toggle_favorite(radio)
+        tab._list.favorite_toggled.emit(radio)
+        assert _shown(tab) == ["a chan", "News 24", "Shop TV"]
+        # A toggle of an entry no pattern matches moves nothing: the lists are
+        # not rebuilt for it (the folder on show used to jump back to its top
+        # on every favorite in a source that has patterns at all).
+        before = tab._current_items
+        shop = pl.channels[3]
+        tab._manager.toggle_favorite(shop)
+        with mock.patch.object(tab, "_rebuild_sidebar") as rebuild:
+            tab._grid.favorite_toggled.emit(shop)
+        assert tab._current_items is before and rebuild.call_count == 0
+        tab._manager.toggle_favorite(shop)
+        # Without patterns a toggle leaves the view alone.
+        tab._config.iptv.sources[0].exclude_groups = ""
+        tab.reload_config(tab._config)
+        before = tab._current_items
+        tab._grid.favorite_toggled.emit(radio)
+        assert tab._current_items is before
+    finally:
+        _close_tab(tab)
+
+
+def test_the_sort_menu_orders_the_lists_and_remembers_the_choice(tmp_path):
+    _qt_app()
+    tab, _pl = _tab_with_patterns(tmp_path)
+    try:
+        tab._show_section(SECTION_LIVE, source_id="a")
+        assert _shown(tab) == ["a chan", "Radio Marte", "News 24", "Shop TV"]
+        assert tab._sort_btn.text() == "↕ Sort" and tab._sort_actions[""].isChecked()
+        tab._sort_actions["chno"].trigger()
+        # By channel number; a channel without one keeps its place after them.
+        assert _shown(tab) == ["News 24", "Radio Marte", "a chan", "Shop TV"]
+        assert tab._manager.sort_mode == "chno" and tab._config.ui_iptv_sort == "chno"
+        assert tab._sort_actions["chno"].isChecked()
+        assert not tab._sort_actions[""].isChecked() and not tab._sort_actions["name"].isChecked()
+        assert [a.text() for a in tab._sort_menu.actions()] == [
+            "Provider order", "Channel number", "Name A–Z"]
+        tab._sort_actions["name"].trigger()
+        assert _shown(tab) == ["a chan", "News 24", "Radio Marte", "Shop TV"]
+        assert tab._config.ui_iptv_sort == "name"
+        tab._sort_actions[""].trigger()
+        assert _shown(tab) == ["a chan", "Radio Marte", "News 24", "Shop TV"]
+        assert tab._config.ui_iptv_sort == "" and tab._manager.sort_mode == ""
+        # The button folds into the toolbar's overflow before the view buttons.
+        order = tab._toolbar_overflow._cands
+        assert order.index(tab._sort_btn) < order.index(tab._view_grid_btn)
+    finally:
+        _close_tab(tab)
+
+
+def test_a_new_tab_starts_in_the_saved_order(tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from config import DeeptorrentConfig, IPTVSourceConfig
+    from gui import iptv_tab as tab_mod
+    cfg = DeeptorrentConfig()
+    cfg.iptv.cache_dir = str(tmp_path)
+    cfg.iptv.sources = [IPTVSourceConfig(id="a", name="A", kind="m3u_url", url="http://a/p.m3u",
+                                         exclude_groups="radio", exclude_names="promo")]
+    cfg.ui_iptv_sort = "chno"
+    with mock.patch.object(tab_mod.IPTVTab, "_refresh", lambda self: None):
+        tab = tab_mod.IPTVTab(cfg)
+    try:
+        assert tab._manager.sort_mode == "chno"
+        assert tab._sort_actions["chno"].isChecked()
+        src = tab._manager.sources[0]
+        assert (src.exclude_groups, src.exclude_names) == ("radio", "promo")
+        assert tab._rules_version == tab._manager.view_version
+        # A settings OK that changes the order reaches the lists too. (The
+        # tab's own loaders stay out of it: nothing here may reach out.)
+        _no_network(tab)
+        tab._refresh = lambda: None
+        cfg.ui_iptv_sort = "name"
+        tab.reload_config(cfg)
+        assert tab._manager.sort_mode == "name" and tab._sort_actions["name"].isChecked()
+        assert not tab._sort_actions["chno"].isChecked()
+    finally:
+        _close_tab(tab)
+
+
+def test_the_source_dialog_edits_the_hide_patterns():
+    _qt_app()
+    from config import IPTVSourceConfig
+    from gui.i18n import set_language, tr
+    from gui.iptv_settings_dialog import _SourceEditDialog
+    src = IPTVSourceConfig(id="a", name="A", url="http://a/p.m3u", exclude_groups="radio, shop*",
+                           exclude_names="promo")
+    dlg = _SourceEditDialog(source=src)
+    try:
+        assert dlg.exclude_groups.text() == "radio, shop*"
+        assert dlg.exclude_names.text() == "promo"
+        dlg.exclude_groups.setText("  radio ; trailers  ")
+        dlg.exclude_names.setText("")
+        out = dlg.to_source(existing=src)
+        assert (out.exclude_groups, out.exclude_names) == ("radio ; trailers", "")
+        set_language("zh")
+        try:
+            assert dlg.exclude_groups.toolTip() and tr("Hide groups:") == "隐藏分组："
+        finally:
+            set_language("en")
+    finally:
+        _close_dialog(dlg)
+    fresh = _SourceEditDialog()
+    try:
+        assert fresh.exclude_groups.text() == "" and fresh.to_source().exclude_names == ""
+    finally:
+        _close_dialog(fresh)
+
+
+def test_the_source_dialog_refuses_more_patterns_than_the_lists_afford(monkeypatch):
+    """The Play tab applies a source's hide patterns to every entry each time
+    they change: a list too long to afford is refused, with the reason, and
+    the dialog stays open on that field."""
+    _qt_app()
+    from PySide6.QtWidgets import QMessageBox
+    from gui.i18n import tr
+    from gui.i18n_zh_cn import ZH_CN
+    from gui.iptv_settings_dialog import _SourceEditDialog
+    from iptv import visibility
+    _no_unexpected_boxes(monkeypatch)
+    full = ", ".join(f"p{i}" for i in range(visibility.MAX_PATTERNS))
+    dlg = _SourceEditDialog()
+    try:
+        dlg.exclude_names.setText(full)
+        accepted = []
+        dlg.accepted.connect(lambda: accepted.append(1))
+        dlg.accept()
+        assert accepted == [1] and dlg.result()          # exactly the cap goes through
+    finally:
+        _close_dialog(dlg)
+    dlg = _SourceEditDialog()
+    try:
+        dlg.exclude_groups.setText(full + ", one more")
+        with mock.patch.object(QMessageBox, "warning") as warn:
+            dlg.accept()
+        assert warn.call_count == 1 and dlg.result() == 0
+        assert warn.call_args.args[1] == tr("Too many patterns")
+        assert warn.call_args.args[2] == tr(
+            "At most {n} hide patterns per field — shorten the list.").format(
+            n=visibility.MAX_PATTERNS)
+        assert dlg.focusWidget() is dlg.exclude_groups
+    finally:
+        _close_dialog(dlg)
+    # A field too long is refused as well, with its own reason (the agent's
+    # tool refuses the same length) — and it keeps its text, to be shortened.
+    dlg = _SourceEditDialog()
+    try:
+        long = "ab " * 1000 + "sport"
+        dlg.exclude_names.setText(long)
+        with mock.patch.object(QMessageBox, "warning") as warn:
+            dlg.accept()
+        assert warn.call_count == 1 and dlg.result() == 0
+        assert warn.call_args.args[1] == tr("Hide patterns too long")
+        assert warn.call_args.args[2] == tr(
+            "At most {n} characters per field — shorten the patterns.").format(
+            n=visibility.MAX_PATTERN_CHARS)
+        assert dlg.focusWidget() is dlg.exclude_names and dlg.exclude_names.text() == long
+    finally:
+        _close_dialog(dlg)
+    for text in ("Too many patterns", "At most {n} hide patterns per field — shorten the list.",
+                 "Hide patterns too long", "At most {n} characters per field — shorten the patterns."):
+        assert text in ZH_CN
+    # A field a hand-edited config holds as a list opens as its entries.
+    from config import IPTVSourceConfig
+    dlg = _SourceEditDialog()
+    try:
+        dlg._load(IPTVSourceConfig(id="x", name="X", url="http://x/x.m3u",
+                                   exclude_groups=["radio", "shop*"], exclude_names=None))
+        assert dlg.exclude_groups.text() == "radio\nshop*" and dlg.exclude_names.text() == ""
+    finally:
+        _close_dialog(dlg)
+
+
+def test_the_favorites_export_says_which_files_it_could_not_write(tmp_path):
+    """A file that could not be written used to end the export with only the
+    first error, the files already written unmentioned. The rest is written
+    now, and the summary names the failure."""
+    _qt_app()
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
+    from gui.main_window import MainWindow
+    holder = QWidget()
+    holder.iptv_tab = SimpleNamespace(manager=object())
+    parent = str(tmp_path)
+    folder = os.path.join(parent, "DeepFlux Favorites")
+    files = [("News A.strm", "http://x/A"), ("Film M.strm", "http://x/M")]
+
+    def half_written(manager, where, failures=None):
+        failures.append("Film M.strm (Access is denied)")
+        return [os.path.join(where, "News A.strm")]
+    try:
+        with mock.patch("iptv.export.strm_files", return_value=files), \
+             mock.patch("iptv.export.write_strm",
+                        return_value=[os.path.join(folder, n) for n, _ in files]) as write, \
+             mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+             mock.patch.object(QFileDialog, "getExistingDirectory", return_value=parent), \
+             mock.patch.object(QMessageBox, "information") as info, \
+             mock.patch.object(QMessageBox, "warning") as warn:
+            MainWindow._export_iptv_favorites(holder)
+            assert write.call_args.kwargs["failures"] == []
+            assert info.call_args.args[2] == f"Saved 2 file(s) to {folder}."
+            info.reset_mock()
+            write.side_effect = half_written
+            MainWindow._export_iptv_favorites(holder)
+            assert info.call_args.args[2] == (
+                f"Saved 1 file(s) to {folder}. 1 could not be written — "
+                "Film M.strm (Access is denied)")
+            assert warn.call_count == 0
+    finally:
+        holder.deleteLater()
+
+
+def test_the_tab_scoped_search_takes_any_word_order():
+    from gui.iptv_tab import IPTVTab
+    fox = Channel(id="s::f", name="Fox News", url="u", group="US")
+    assert IPTVTab._matches_query(fox, "news fox") and IPTVTab._matches_query(fox, "fox us")
+    assert not IPTVTab._matches_query(fox, "fox cnn") and not IPTVTab._matches_query(fox, "   ")
+    shown = Channel(id="s::d", name="X1", url="u", tvg_name="Discovery")
+    assert IPTVTab._matches_query(shown, "discovery")
+
+
+# --- alternate feeds + session refresh (iptv.alternates) ----------------------
+
+def _player_with_two_feeds(tmp_path, auto=True):
+    """A player over two loaded sources that both carry the channel "CNN"
+    (one channel number); its backend is a recorder. Offscreen, no network."""
+    from config import DeeptorrentConfig
+    from gui.iptv_tab import PlayerWidget
+    mgr = IPTVManager(sources=[
+        PlaylistSource(id="a", name="Provider A", kind="m3u_url", url="http://a/p.m3u",
+                       user_agent="UA-A"),
+        PlaylistSource(id="b", name="Provider B", kind="m3u_url", url="http://b/p.m3u",
+                       user_agent="UA-B"),
+    ], tmdb_api_key="", data_dir=str(tmp_path))
+    for sid in ("a", "b"):
+        pl = Playlist(source_id=sid)
+        pl.channels = [Channel(id=make_id(sid, "cnn"), name="CNN", url=f"http://{sid}/cnn.ts",
+                               tvg_id="cnn.us", group="News", section=SECTION_LIVE)]
+        mgr._playlists[sid] = pl
+    mgr._active_source_id = "a"
+    cfg = DeeptorrentConfig()
+    cfg.iptv.cache_dir = str(tmp_path)
+    cfg.iptv.auto_try_next_source = auto
+    player = PlayerWidget(mgr, cfg)
+    backend = mock.MagicMock()
+    player._backend = backend
+    player._media_backend = backend
+    return player, mgr, backend
+
+
+def _close_player(player, mgr):
+    try:
+        player.stop()
+    except Exception:
+        pass
+    player._backend = None
+    player._media_backend = None
+    player.deleteLater()
+    mgr.shutdown()
+
+
+def _plays(backend):
+    return [c for c in backend.mock_calls if c[0] == "play"]
+
+
+def _exhaust(player):
+    """Spend the ordinary retries on the address in use. Returns the answer
+    of the call that found them spent (True = something else was tried)."""
+    last = None
+    for _ in range(player._MAX_RETRIES + 1):
+        last = player._schedule_retry(player._playback_generation, player._attempt_id,
+                                      "backend error", 0.0, "dead: no answer")
+    return last
+
+
+def test_a_dead_channel_switches_to_another_feed_when_auto_try_is_on(tmp_path):
+    """With "Auto-try next source" on, a live channel that spent its retries
+    on its own address is opened from the same channel in another loaded
+    source — in the same playback: the item on show, its address in the
+    playlist and the retry counter are handled as the design says."""
+    app = _qt_app()
+    player, mgr, backend = _player_with_two_feeds(tmp_path, auto=True)
+    item = mgr.playlist_for("a").channels[0]
+    switched = []
+    player.feed_switched.connect(lambda label, why: switched.append((label, why)))
+    try:
+        player.play(item)
+        _spin_until(app, lambda: player._feeds_ready)       # the lookup runs off the GUI thread
+        assert player._feed is None
+        assert [(f.url, f.label) for f in player._feeds] == [("http://b/cnn.ts", "Provider B")]
+        # The ordinary retries are spent on the channel's own address first.
+        assert _exhaust(player) is True
+        plays = _plays(backend)
+        assert [c[1][0] for c in plays] == ["http://a/cnn.ts"] * (player._MAX_RETRIES + 1) + ["http://b/cnn.ts"]
+        assert all(c[2]["headers"] == {"User-Agent": "UA-A"} for c in plays[:-1])
+        assert plays[-1][2]["headers"] == {"User-Agent": "UA-B"}    # ITS source's headers
+        assert switched == [("Provider B", "channel number")]
+        assert player._current_item is item and item.url == "http://a/cnn.ts"
+        assert player._retry_count == 0 and player.error_overlay.isHidden()
+        assert [c[0] for c in backend.mock_calls][-2:] == ["stop", "play"]   # the dead connection went first
+        # Provider B fails as well: no address is left — the error screen, as before.
+        assert _exhaust(player) is False
+        assert player.error_overlay.isHidden() is False
+        assert player.err_next_feed_btn.isHidden() and player.err_stop_all_btn.isHidden()
+        assert player.error_hint.text() == "Item: CNN" and player.error_title.text() == "Playback Error"
+        assert switched == [("Provider B", "channel number")]        # each address once
+        # Retry starts over at the channel's own address.
+        n = len(_plays(backend))
+        player._retry()
+        assert player._feed is None and player.error_overlay.isHidden()
+        assert _plays(backend)[-1][1][0] == "http://a/cnn.ts" and len(_plays(backend)) == n + 1
+    finally:
+        _close_player(player, mgr)
+
+
+def test_with_auto_try_off_the_error_screen_offers_the_other_feed(tmp_path):
+    app = _qt_app()
+    player, mgr, backend = _player_with_two_feeds(tmp_path, auto=False)
+    item = mgr.playlist_for("a").channels[0]
+    try:
+        player.play(item)
+        assert player._feeds_started == -1            # nothing looked for feeds while all was well
+        assert _exhaust(player) is False
+        assert player.error_overlay.isHidden() is False
+        assert len(_plays(backend)) == player._MAX_RETRIES + 1
+        # The lookup starts with the error; the button appears with its answer.
+        assert player.err_next_feed_btn.isHidden()
+        _spin_until(app, lambda: player._feeds_ready)
+        assert player.err_next_feed_btn.isHidden() is False
+        n = len(_plays(backend))
+        player.err_next_feed_btn.click()
+        assert _plays(backend)[-1][1][0] == "http://b/cnn.ts" and len(_plays(backend)) == n + 1
+        assert player.error_overlay.isHidden() and player._feed.url == "http://b/cnn.ts"
+        assert player.err_next_feed_btn.isHidden()    # no address left
+    finally:
+        _close_player(player, mgr)
+
+
+def test_the_recorder_records_the_address_on_show_and_a_feed_opened_after_stop_throttles(tmp_path):
+    """While the channel plays from another of its addresses, the recorder
+    is started on THAT address with THAT source's headers (it used to be
+    started on the item's own — the one that was refused). And an address
+    opened from the error screen after a ⏹ is a playback like any other:
+    the torrents are capped for it (play() is not what starts it)."""
+    app = _qt_app()
+    import gui.iptv_tab as tab_mod
+    player, mgr, backend = _player_with_two_feeds(tmp_path, auto=False)
+    item = mgr.playlist_for("a").channels[0]
+    try:
+        player.play(item)
+        assert _exhaust(player) is False
+        _spin_until(app, lambda: player._feeds_ready)
+        # As after a ⏹: the rates are the user's own again.
+        player._engine = mock.MagicMock()
+        player._config.iptv.throttle_torrents = True
+        player._config.iptv.throttle_download_kb = 500
+        player._config.iptv.throttle_upload_kb = 100
+        player._config.torrents.download_rate_limit_kb = 0
+        player._config.torrents.upload_rate_limit_kb = 0
+        player._throttled = False
+        player.err_next_feed_btn.click()
+        assert player._feed.url == "http://b/cnn.ts" and player._throttled is True
+        _spin_until(app, lambda: player._engine.set_rate_limits.called)
+        assert player._engine.set_rate_limits.call_args.args == (500, 100)
+
+        started = []
+
+        class _Recorder:
+            is_recording = False
+
+            def __init__(self, ffmpeg, folder, on_status=None):
+                pass
+
+            def start(self, url, name, headers):
+                started.append((url, name, dict(headers)))
+                return True, ""
+
+            def stop(self):
+                return False
+        with mock.patch.object(tab_mod, "StreamRecorder", _Recorder), \
+             mock.patch.object(tab_mod, "find_ffmpeg", return_value="ffmpeg"):
+            player._toggle_recording()
+            assert started == [("http://b/cnn.ts", "CNN", {"User-Agent": "UA-B"})]   # what is on show
+            player._feed = None                                                  # its own address again
+            player._toggle_recording()
+            assert started[-1] == ("http://a/cnn.ts", "CNN", {"User-Agent": "UA-A"})
+    finally:
+        player._engine = None
+        _close_player(player, mgr)
+
+
+def test_a_failure_waits_for_the_feed_lookup_instead_of_showing_an_error(tmp_path):
+    app = _qt_app()
+    from iptv import alternates
+    player, mgr, backend = _player_with_two_feeds(tmp_path, auto=True)
+    item = mgr.playlist_for("a").channels[0]
+    gate = threading.Event()
+    real = alternates.find_alternates
+
+    def slow(manager, it, limit=8):
+        gate.wait(10)
+        return real(manager, it, limit)
+
+    try:
+        with mock.patch("iptv.alternates.find_alternates", side_effect=slow):
+            player.play(item)
+            time.sleep(0.05)                          # the lookup is under way
+            assert player._feeds_ready is False
+            assert _exhaust(player) is True           # held, not shown
+            assert player.error_overlay.isHidden() and player._feeds_wait is not None
+            assert len(_plays(backend)) == player._MAX_RETRIES + 1
+        gate.set()
+        _spin_until(app, lambda: player._feed is not None)
+        assert _plays(backend)[-1][1][0] == "http://b/cnn.ts" and player._feeds_wait is None
+        assert player.error_overlay.isHidden()
+    finally:
+        gate.set()
+        _close_player(player, mgr)
+
+
+def test_without_another_address_the_error_screen_is_as_before(tmp_path):
+    app = _qt_app()
+    player, mgr, backend = _player_with_two_feeds(tmp_path, auto=True)
+    pl = mgr.playlist_for("a")
+    pl.channels.append(Channel(id=make_id("a", "solo"), name="Solo Channel", url="http://a/solo.ts",
+                               section=SECTION_LIVE))
+    item = pl.channels[1]
+    try:
+        player.play(item)
+        _spin_until(app, lambda: player._feeds_ready)
+        assert player._feeds == []
+        assert _exhaust(player) is False
+        assert player.error_overlay.isHidden() is False and player.err_next_feed_btn.isHidden()
+        assert len(_plays(backend)) == player._MAX_RETRIES + 1
+        # The answer for a playback the user left is dropped.
+        player.stop()
+        player._on_feeds((player._playback_generation + 5, []))
+        assert player._feeds == []
+    finally:
+        _close_player(player, mgr)
+
+
+def test_a_session_refusal_asks_for_one_source_refresh_per_playback(tmp_path):
+    """HTTP 401/403/407/458 in a backend error: the tab is asked to refresh
+    the source's playlist — once per playback, never for other failures."""
+    _qt_app()
+    player, mgr, backend = _player_with_two_feeds(tmp_path, auto=False)
+    item = mgr.playlist_for("a").channels[0]
+    asked = []
+    try:
+        player._current_item = item
+        player._show_error("Server returned 403 Forbidden")      # no tab hooked up: nothing happens
+        assert "refreshed" not in player.error_lbl.text()
+        player._session_refresh_fn = lambda it: asked.append(it) or True
+        player._session_refreshed = False
+        player._show_error("Server returned 403 Forbidden")
+        assert asked == [item] and player.error_title.text() == "Access Denied"
+        assert "refreshed once" in player.error_lbl.text()
+        assert player.error_hint.text() == "Item: CNN"
+        # … but a code that is only PART OF AN ADDRESS the message quotes says
+        # nothing about a session: a timed-out connection to "…/403.ts" must
+        # not reload the source (each one is a full download; see below).
+        for msg in ("Failed to open http://x:8080/live/al/s3cret/403.ts: Connection timed out",
+                    "Server returned 404 Not Found (http://cdn/401/segment.ts)",
+                    "error reading http://h:407/x", "HTTP error 503 for /live/458.ts",
+                    "Server returned 4580", "http://auth401.tv/x"):
+            player._session_refresh_last.clear()         # the source's minute is not what stops it
+            player._session_refreshed = False
+            player._show_error(msg)
+        assert asked == [item]
+        player._session_refreshed = True                 # as the first ask of this playback left it
+        player._session_refresh_last.clear()
+        # The same playback refuses again: no second ask — and so no fresh
+        # promise on the screen either.
+        player._show_error("HTTP 401 Unauthorized")
+        assert asked == [item] and "refreshed" not in player.error_lbl.text()
+        player._session_refreshed = False
+        player._show_error("connection reset by peer")
+        player._show_error("Server returned 500 Internal Server Error")
+        assert asked == [item] and "refreshed" not in player.error_lbl.text()
+        player._session_refresh_last.clear()             # the source's minute is over
+        player._show_error("Server returned 407 Proxy Authentication Required")
+        assert asked == [item, item]
+        # A tab that cannot refresh leaves the hint as it was.
+        player._session_refreshed = False
+        player._session_refresh_fn = lambda it: False
+        player._show_error("Server returned 458")
+        assert "refreshed" not in player.error_lbl.text()
+        # A new play may ask again — once the source's minute is over.
+        player.play(item)
+        assert player._session_refreshed is False
+        player._session_refresh_fn = lambda it: asked.append(it) or True
+        player._show_error("Server returned 458")
+        assert asked == [item, item]               # not yet: the same source was reloaded a moment ago
+        assert "refreshed" not in player.error_lbl.text()
+        player._session_refresh_last.clear()
+        player._session_refreshed = False
+        player._show_error("Server returned 458")
+        assert asked == [item, item, item]
+    finally:
+        _close_player(player, mgr)
+
+
+def test_a_source_is_not_reloaded_for_every_refusal_inside_a_minute(tmp_path):
+    """Zapping through channels that answer 401/403 used to reload the
+    source's whole playlist each time (for an Xtream source the N+1 series
+    pass) — a provider may ban for that. One reload a minute per source."""
+    _qt_app()
+    player, mgr, backend = _player_with_two_feeds(tmp_path, auto=False)
+    pl_a = mgr.playlist_for("a")
+    pl_b = mgr.playlist_for("b")
+    for n in (1, 2):
+        pl_a.channels.append(Channel(id=make_id("a", f"x{n}"), name=f"A{n}", url=f"http://a/{n}.ts",
+                                     tvg_id=f"a{n}", group="News", section=SECTION_LIVE))
+    asked = []
+    player._session_refresh_fn = lambda it: asked.append(it.name) or True
+    try:
+        for ch in pl_a.channels:                       # three channels of ONE source, one after another
+            player.play(ch)
+            player._show_error("Server returned 403 Forbidden")
+        assert asked == ["CNN"]
+        assert "refreshed once" not in player.error_lbl.text()      # … and no promise of a refresh either
+        # Another source has a minute of its own.
+        player.play(pl_b.channels[0])
+        player._show_error("HTTP 401 Unauthorized")
+        assert asked == ["CNN", "CNN"] and "refreshed once" in player.error_lbl.text()
+        # Once the minute is over, the first source may be reloaded again.
+        player.play(pl_a.channels[1])
+        player._session_refresh_last.clear()
+        player._show_error("HTTP 401 Unauthorized")
+        assert asked == ["CNN", "CNN", "A1"]
+        # An entry without a source is never a reason to reload anything.
+        player.play(pl_a.channels[2])
+        player._session_refresh_last.clear()
+        player._session_refresh_fn = lambda it: pytest.fail("reloaded for an entry without a source")
+        with mock.patch.object(mgr, "source_id_of", return_value=""):
+            player._show_error("HTTP 401 Unauthorized")
+    finally:
+        _close_player(player, mgr)
+
+
+def test_the_item_s_own_source_decides_its_headers(tmp_path):
+    """A channel of a source that is not the active one used to be sent the
+    ACTIVE source's User-Agent."""
+    _qt_app()
+    player, mgr, backend = _player_with_two_feeds(tmp_path, auto=False)
+    try:
+        own_b = mgr.playlist_for("b").channels[0]
+        assert mgr.active_source().id == "a"
+        assert player._playback_headers(own_b) == {"User-Agent": "UA-B"}
+        assert player._playback_headers(mgr.playlist_for("a").channels[0]) == {"User-Agent": "UA-A"}
+        lone = Channel(id="zz::x", name="X", url="http://x/x.ts", section=SECTION_LIVE)
+        assert player._playback_headers(lone) == {}
+        # … and that is what the backend is opened with.
+        player.play(own_b)
+        assert backend.play.call_args.kwargs["headers"] == {"User-Agent": "UA-B"}
+        assert backend.play.call_args.args[0] == own_b.url
+    finally:
+        _close_player(player, mgr)
+
+
+def test_the_tab_refreshes_the_refusing_source_once_and_replays_the_channel(tmp_path):
+    """A session refusal refreshes the channel's own source once. When the
+    refreshed copy arrives the lists follow it, whatever happened meanwhile —
+    and the channel is played again with the address that came back when its
+    failure is still what is on show. A Retry pressed meanwhile goes on with
+    what is loaded NOW: it takes the channel from the refreshed copy."""
+    _qt_app()
+    tab, pl = _tab_with_patterns(tmp_path)
+    player = tab._player
+    item = pl.channels[0]
+    player._current_item = item
+    assert player._session_refresh_fn == tab._refresh_source_for   # wired by the tab
+    calls, played = [], []
+    fresh = Playlist(source_id="a")
+
+    def fake_load(src, on_progress=None, on_done=None, use_cache=True):
+        calls.append((src.id, use_cache))
+        fresh.channels = [Channel(id=item.id, name=item.name, url="http://a/NEW.ts",
+                                  group=item.group, section=SECTION_LIVE)]
+        on_done(True, fresh)
+        return None
+
+    def _channel(url):
+        return Channel(id=item.id, name=item.name, url=url, group=item.group, section=SECTION_LIVE)
+
+    def _answer(channels=(), movies=()):
+        """The refreshed copy arrives holding these lists; says whether the
+        lists were published."""
+        fresh.channels, fresh.movies = list(channels), list(movies)
+        played.clear()
+        with mock.patch.object(tab, "_play_item", side_effect=played.append), \
+             mock.patch.object(tab, "_on_load_done") as load_done:
+            tab._on_source_refreshed((True, fresh))
+        return load_done.call_count
+
+    try:
+        # The channel's failure is on show (the error screen).
+        player.error_overlay.show()
+        with mock.patch.object(tab._manager, "load_source_async", side_effect=fake_load), \
+             mock.patch.object(tab, "_play_item", side_effect=played.append), \
+             mock.patch.object(tab, "_on_load_done") as load_done:
+            assert tab._refresh_source_for(item) is True
+        assert calls == [("a", False)]                 # the channel's OWN source, its fresh copy
+        assert len(played) == 1 and played[0].url == "http://a/NEW.ts" and played[0].id == item.id
+        load_done.assert_called_once_with(True, fresh)   # the lists follow the refreshed copy
+        # The replay is the feature's own doing: it does not earn the channel
+        # a second reload if the new address is refused too.
+        assert player._session_refreshed is True
+        # The user picked another of the channel's addresses while the list
+        # was loading (the error screen's button): that one keeps playing.
+        player._feed = object()
+        player._session_refresh_feed = None
+        assert _answer(channels=[_channel("http://a/NEWER.ts")]) == 1
+        assert played == [] and "other address" in tab._status_lbl.text()
+        # (the address in use when the reload was asked for is not "another one")
+        player._session_refresh_feed = player._feed
+        _answer(channels=[_channel("http://a/NEWEST.ts")])
+        assert [c.url for c in played] == ["http://a/NEWEST.ts"]
+        player._feed = None
+        player._session_refresh_feed = None
+        # The address did not change: said so, nothing replayed.
+        _answer(channels=[_channel(item.url)])
+        assert played == [] and "did not change" in tab._status_lbl.text()
+        # The channel is gone from the refreshed copy.
+        _answer()
+        assert played == [] and "no longer in it" in tab._status_lbl.text()
+        # A Retry was pressed while the source reloaded: an attempt of the
+        # channel's own is under way (play() hides the error screen) — nothing
+        # is interrupted, and the lists follow all the same.
+        player.error_overlay.hide()
+        player._error_retry_pending = True
+        assert _answer(channels=[_channel("http://a/RETRY.ts")]) == 1
+        assert played == [] and "has a new address" in tab._status_lbl.text()
+        # … or that attempt is playing: left alone all the same.
+        player._error_retry_pending = False
+        _answer(channels=[_channel("http://a/RETRY.ts")])
+        assert played == [] and "has a new address" in tab._status_lbl.text()
+        # … or it failed again — the error screen is back: the channel is
+        # played with the address that came back.
+        player.error_overlay.show()
+        _answer(channels=[_channel("http://a/RETRY.ts")])
+        assert [c.url for c in played] == ["http://a/RETRY.ts"]
+        # A film is found in the refreshed copy too, not only a live channel.
+        film = Movie(id="a::film", name="Film", url="http://a/old.mp4", section=SECTION_MOVIES)
+        player._current_item = film
+        fresh.movies = [Movie(id=film.id, name=film.name, url="http://a/new.mp4",
+                              section=SECTION_MOVIES)]
+        played.clear()
+        with mock.patch.object(tab, "_play_item", side_effect=played.append):
+            tab._on_source_refreshed((True, fresh))
+        assert [m.url for m in played] == ["http://a/new.mp4"]
+        fresh.movies = []
+        # The user moved on meanwhile (another source): nothing is played —
+        # and the lists still follow the refreshed copy.
+        player._current_item = tab._manager.playlist_for("b").channels[0]
+        assert _answer(channels=[_channel("http://a/OTHER.ts")]) == 1 and played == []
+        # A Retry plays the channel as its source's loaded playlist holds it
+        # now — the object on show still carries the address that was refused.
+        player._current_item = item
+        new_one = _channel("http://a/NEW2.ts")
+        pl.channels[0] = new_one
+        with mock.patch.object(player, "play") as play:
+            player._retry()
+            play.assert_called_once_with(new_one)
+            play.reset_mock()
+            player._try_next_feed()                     # no other address left: the same rule
+            assert play.call_count == 1 and play.call_args.args[0] is new_one
+        # … and a channel nothing refreshed is played as it is.
+        pl.channels[0] = item
+        with mock.patch.object(player, "play") as play:
+            player._retry()
+            play.assert_called_once_with(item)
+        # Nothing to refresh for a folder of files or a source that is gone.
+        kind = tab._manager.sources[0].kind
+        tab._manager.sources[0].kind = "local_folder"
+        assert tab._refresh_source_for(item) is False
+        tab._manager.sources[0].kind = kind
+        assert tab._refresh_source_for(Channel(id="zz::x", name="x", url="u")) is False
+        assert len(calls) == 1
+        # The switch itself is announced by source name, never by address.
+        tab._on_feed_switched("Provider B", "channel number")
+        assert tab._status_lbl.text() == "No answer from a chan — trying it via Provider B (channel number)."
+    finally:
+        tab._player._current_item = None
+        _close_tab(tab)
+
+
+# --- channel logo: the "Logo…" choice in the channel info view ------------------
+
+@pytest.mark.parametrize("text,ok", [
+    ("https://pick/l.png", True), ("  http://pick/l.png ", True), ("HTTP://PICK/L.PNG", True),
+    ("http://", False), ("https:///l.png", False), ("http://[::1", False),
+    ("ftp://pick/l.png", False), ("data:image/png;base64,AAAA", False),
+    ("javascript:alert(1)", False), ("C:\\pics\\l.png", False),
+    ("l.png", False), ("https://pick/a b.png", False), ("", False),
+])
+def test_the_logo_box_takes_a_web_picture_address_only(text, ok):
+    from gui.iptv_tab import _is_picture_address
+    assert _is_picture_address(text) is ok
+
+
+def test_channel_info_view_offers_a_logo_choice_and_applies_it(tmp_path):
+    """The channel info view has "Logo…" for live channels only. A picture
+    address is stored as a user override (the tile and the view show it), the
+    tab is told so the tile re-asks, and an empty box takes it back."""
+    _qt_app()
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+    tab, (news, fox, sci, _loop) = _tab_with_guide(tmp_path)
+    mgr = tab._manager
+    told = []
+    try:
+        panel = tab._detail
+        panel.logo_changed.connect(told.append)
+        panel.show_item(sci)
+        assert panel.logo_btn.isVisibleTo(panel)
+        # Not for movies, series, or local files.
+        panel.show_item(_movie_item())
+        assert not panel.logo_btn.isVisibleTo(panel)
+        panel.show_item(Channel(id="a::loc", name="Home clip", url="http://x/h.mp4",
+                                section=SECTION_LIVE, extra={"local_file": True}))
+        assert not panel.logo_btn.isVisibleTo(panel)
+
+        # Cancel changes nothing; the box opens empty (nothing chosen yet).
+        panel.show_item(sci)
+        with mock.patch.object(QInputDialog, "getText", return_value=("", False)) as ask:
+            panel._on_pick_logo()
+        ask.assert_called_once()
+        assert ask.call_args.kwargs["text"] == ""
+        assert sci.logo == "" and told == [] and not mgr.cache.get_override("a", sci.id)
+
+        # Not a picture address: a warning that says what to use, nothing stored.
+        with mock.patch.object(QInputDialog, "getText", return_value=("C:\pics\l.png", True)), \
+             mock.patch.object(QMessageBox, "warning") as warn:
+            panel._on_pick_logo()
+        warn.assert_called_once()
+        assert "http://" in warn.call_args.args[2]
+        assert sci.logo == "" and told == [] and not mgr.cache.get_override("a", sci.id)
+
+        # A chosen address: stored, shown by the view at once, the tab told.
+        with mock.patch.object(QInputDialog, "getText",
+                               return_value=(" http://127.0.0.1:9/l.png ", True)):
+            panel._on_pick_logo()
+        assert sci.logo == "http://127.0.0.1:9/l.png" and sci.logo_override == "http://127.0.0.1:9/l.png"
+        assert mgr.cache.get_override("a", sci.id) == {"logo": "http://127.0.0.1:9/l.png"}
+        assert told == [sci]
+        assert panel._expected_artwork_url == "http://127.0.0.1:9/l.png"
+
+        # The box offers the current choice; an empty box takes it back.
+        with mock.patch.object(QInputDialog, "getText", return_value=("", True)) as ask:
+            panel._on_pick_logo()
+        assert ask.call_args.kwargs["text"] == "http://127.0.0.1:9/l.png"
+        assert sci.logo == "" and sci.logo_override == ""
+        assert not mgr.cache.get_override("a", sci.id)
+        assert told == [sci, sci]
+        assert panel._expected_artwork_url == ""
+    finally:
+        _close_tab(tab)
+
+
+def test_a_logo_chosen_from_an_info_view_filled_before_a_refresh_lands_on_the_channel_served_now(tmp_path):
+    """The info view holds the object it was filled from. After a refresh the
+    lists serve a new object for the same channel: a logo chosen in that view
+    lands on THAT one (the tile the user looks at), the view shows it, and
+    the tab is told about it — not about the copy nothing shows any more."""
+    _qt_app()
+    from PySide6.QtWidgets import QInputDialog
+    tab, (_news, _fox, sci, _loop) = _tab_with_guide(tmp_path)
+    mgr = tab._manager
+    told = []
+    try:
+        panel = tab._detail
+        panel.logo_changed.connect(told.append)
+        panel.show_item(sci)
+        stale = sci
+        pl = mgr.playlist_for("a")
+        fresh = Channel(id=sci.id, name=sci.name, url=sci.url, tvg_id=sci.tvg_id,
+                        group=sci.group, section=SECTION_LIVE)
+        pl.channels[pl.channels.index(stale)] = fresh          # the refresh: a new object
+        with mock.patch.object(QInputDialog, "getText",
+                               return_value=("http://127.0.0.1:9/l.png", True)):
+            panel._on_pick_logo()
+        assert fresh.logo_override == "http://127.0.0.1:9/l.png"
+        assert not getattr(stale, "logo_override", "")
+        assert told == [fresh] and panel._current is fresh
+        assert mgr.cache.get_override("a", sci.id) == {"logo": "http://127.0.0.1:9/l.png"}
+    finally:
+        _close_tab(tab)
+
+
+def test_the_tiles_never_replace_a_chosen_logo():
+    """A logo chosen by hand is what the tile fetches; a logo resolved by name
+    and a dead-picture fallback both leave it alone."""
+    _qt_app()
+    from gui.iptv_tab import ContentGrid
+    manager = mock.Mock()
+    grid = ContentGrid(manager)
+    url = "https://pick/l.png"
+    ch = Channel(id="c1", name="Sky News", url="http://s/x", logo=url)
+    ch.logo_override = url
+    grid.set_items([ch])
+    grid.resize(400, 400)
+    grid.show()
+    grid._load_visible_artwork()
+    assert manager.fetch_artwork.call_count == 1
+    assert manager.fetch_artwork.call_args.args[0] == url     # the chosen one
+    # A logo resolved by name (an earlier state of the tile) is not applied.
+    grid._logo_pending[id(ch)] = []
+    grid._apply_logo(ch, "http://resolved/by-name.png")
+    assert ch.logo == url
+    assert manager.fetch_artwork.call_count == 1
+    # Twice a dead picture: the choice is neither blanked nor swapped for one
+    # found by name — and nothing remembers a try, so taking the choice back
+    # lets the by-name fallback run.
+    grid._on_artwork_failed(url)
+    grid._on_artwork_failed(url)
+    assert ch.logo == url
+    manager.resolve_channel_logo_async.assert_not_called()
+    assert id(ch) not in grid._logo_tried
+    grid.hide()
+
+
+def test_the_tab_makes_the_tile_ask_for_the_new_logo(tmp_path):
+    _qt_app()
+    tab, channels = _tab_with_guide(tmp_path)
+    item = channels[0]
+    try:
+        tab._grid.set_items([item])
+        tab._grid._logo_tried.add(id(item))       # the by-name fallback had run
+        asked = []
+        with mock.patch.object(tab._grid, "_load_visible_artwork",
+                               side_effect=lambda: asked.append(True)):
+            tab._on_logo_changed(item)
+        assert asked == [True]
+        assert id(item) not in tab._grid._logo_tried
+        assert id(item) not in tab._grid._logo_pending
+    finally:
+        _close_tab(tab)
+
+
+# --- network sharing: the settings page and the tab's wiring ------------------------
+
+def test_network_sharing_page_edits_the_switches_and_the_tab_follows(tmp_path, monkeypatch):
+    """The page edits the switches — nothing listens until the user turns
+    sharing on, and then only with a login of this app's own. The tab
+    follows the config, shows what runs, and stops it on shutdown. (The
+    server here is pinned to the loopback: the real one binds every
+    interface, which a test must never do.)"""
+    _qt_app()
+    from dataclasses import replace
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from gui import iptv_tab as tab_mod
+    from gui.iptv_settings_dialog import IPTVNetworkSharingDialog, IPTV_SETTINGS_PAGES
+    from iptv import sharing
+    _no_unexpected_boxes(monkeypatch)
+    real_settings = sharing.settings_from_config
+    monkeypatch.setattr(sharing, "settings_from_config", lambda config: replace(
+        real_settings(config), host="127.0.0.1", ssdp_port=0, discover_port=0,
+        multicast=False, discovery=False))
+    sharing.shutdown()
+    assert ("Network Sharing…", IPTVNetworkSharingDialog) in IPTV_SETTINGS_PAGES
+    assert IPTVNetworkSharingDialog.wants_manager
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        config = tab._config
+        cfg = config.iptv
+        assert cfg.share_enabled is False                 # OFF until the user turns it on
+        assert sharing.current() is None                  # nothing was even created
+        dlg = IPTVNetworkSharingDialog(config, manager=tab._manager)
+        assert not dlg.enabled.isChecked() and dlg.port.value() == 5005
+        assert dlg.discovery.isChecked() and dlg.proxy_mode.currentIndex() == 0
+        assert dlg.max_streams.value() == 4 and dlg.networks.text() == ""
+        assert dlg.state_lbl.text() == "Off." and dlg.iptv_lbl.text() == ""
+        # OK with sharing off changes nothing.
+        dlg.port.setValue(6000)
+        dlg.accept()
+        assert cfg.share_enabled is False and cfg.share_port == 6000
+        assert sharing.current() is None
+        # Turned on with no login: one is made for players — never a provider's.
+        dlg = IPTVNetworkSharingDialog(config, manager=tab._manager)
+        dlg.enabled.setChecked(True)
+        dlg.proxy_mode.setCurrentIndex(1)
+        dlg.max_streams.setValue(2)
+        dlg.networks.setText("192.168.1.0/24")
+        dlg.accept()
+        assert cfg.share_enabled is True and cfg.share_port == 6000
+        assert cfg.share_proxy_mode == "always" and cfg.share_max_streams == 2
+        assert cfg.share_allowed_networks == "192.168.1.0/24"
+        assert sharing.valid_device_id(cfg.share_device_id)      # the tuner's id, made once
+        device = cfg.share_device_id
+        assert not sharing.credential_problem(cfg.share_username)
+        assert not sharing.credential_problem(cfg.share_password) and len(cfg.share_password) >= 12
+        # "New login" makes another one and turns sharing on.
+        old = (cfg.share_username, cfg.share_password)
+        dlg = IPTVNetworkSharingDialog(config, manager=tab._manager)
+        dlg.enabled.setChecked(False)
+        dlg._generate_login()
+        assert dlg.enabled.isChecked() and (dlg.username.text(), dlg.password.text()) != old
+        # A typed password under the rule keeps the page open and says why.
+        weak = IPTVNetworkSharingDialog(config, manager=tab._manager)
+        weak.password.setText("short")
+        with mock.patch.object(QMessageBox, "warning") as warn:
+            weak.accept()
+        assert warn.call_count == 1 and cfg.share_password != "short"
+        assert "8–64" in warn.call_args.args[2]
+        weak = IPTVNetworkSharingDialog(config, manager=tab._manager)
+        weak.password.setText("a password with spaces")
+        with mock.patch.object(QMessageBox, "warning") as warn:
+            weak.accept()
+        assert warn.call_count == 1 and cfg.share_password != "a password with spaces"
+        weak.deleteLater()
+        # A bad network range keeps the page open and says why.
+        accepted = []
+        dlg.accepted.connect(lambda: accepted.append(1))
+        dlg.networks.setText("nonsense")
+        with mock.patch.object(QMessageBox, "warning") as warn:
+            dlg.accept()
+        assert accepted == [] and warn.call_count == 1
+        assert "is not a network range" in warn.call_args.args[2]
+        assert cfg.share_allowed_networks == "192.168.1.0/24"      # untouched
+        # A list longer than the config keeps is refused too: cut on its way
+        # to the file it would not read back — and widen to every private network.
+        too_long = ", ".join(["192.168.1.0/24"] * 30)
+        assert len(too_long) > sharing.NETWORKS_MAX
+        dlg.networks.setText(too_long)
+        with mock.patch.object(QMessageBox, "warning") as warn:
+            dlg.accept()
+        assert accepted == [] and "too long" in warn.call_args.args[2]
+        assert cfg.share_allowed_networks == "192.168.1.0/24"
+        dlg.networks.setText("192.168.1.0/24")
+        dlg.accept()
+        assert cfg.share_device_id == device                     # kept: media servers remember a tuner by it
+        # The tab follows the config.
+        tab._apply_sharing()
+        server = sharing.current()
+        assert server is not None and server.running
+        base = f"http://127.0.0.1:{server.port}"
+        # A page opened now shows what runs and what to type into a player.
+        dlg = IPTVNetworkSharingDialog(config, manager=tab._manager)
+        assert dlg.state_lbl.text() == "On — players reach this PC at 127.0.0.1."
+        assert f"Server: {base}" in dlg.iptv_lbl.text()
+        assert f"Login: {cfg.share_username}" in dlg.iptv_lbl.text()
+        assert f"Password: {cfg.share_password}" in dlg.iptv_lbl.text()
+        assert f"Tuner: {base}" in dlg.tuner_lbl.text() and f"Guide: {base}/epg.xml" in dlg.tuner_lbl.text()
+        assert dlg.table.rowCount() == 0
+        # A player using this PC as its relay is listed, and can be stopped.
+        entry = server.catalog().live[0]
+        session = server._admit("127.0.0.1", entry)
+        dlg._refresh_status()
+        assert dlg.table.rowCount() == 1
+        assert dlg.table.item(0, 0).text() == "127.0.0.1" and dlg.table.item(0, 1).text() == entry.name
+        assert "Addresses handed out: 0" in dlg.counts_lbl.text()
+        dlg.table.selectRow(0)
+        dlg._stop_selected()
+        assert server.blocked_for("127.0.0.1") and server.sessions() == []
+        server._release(session)
+        # What players are told is what is SAVED — a half-edited field is
+        # not what the running server goes by, and the pair must work as shown.
+        dlg.password.setText("edited-but-not-saved")
+        dlg._refresh_status()
+        assert "edited-but-not-saved" not in dlg.iptv_lbl.text()
+        dlg._copy()
+        copied = QApplication.clipboard().text().splitlines()
+        assert copied == [base, cfg.share_username, cfg.share_password]
+        # Turning it off in the config stops it.
+        cfg.share_enabled = False
+        tab._apply_sharing()
+        assert sharing.current() is not None and not sharing.current().running
+        cfg.share_enabled = True
+        with mock.patch.object(tab, "_refresh", lambda: None):     # the sweep is not under test
+            tab.reload_config(config)
+        assert sharing.current().running                      # a settings save re-applies it
+    finally:
+        _close_tab(tab)
+    assert sharing.current() is None                         # the tab's shutdown stopped it
+    import threading
+    assert not [t for t in threading.enumerate() if t.name.startswith("iptv-share-")]
+
+
+def test_a_tab_never_starts_sharing_unless_the_config_says_so(tmp_path):
+    """Every IPTV tab applies the sharing switches at construction — with
+    the defaults that must not create a server, let alone a listener."""
+    _qt_app()
+    from iptv import sharing
+    sharing.shutdown()
+    tab = _iptv_tab_with_two_sources(tmp_path)
+    try:
+        assert sharing.current() is None
+    finally:
+        _close_tab(tab)
+    assert sharing.current() is None
+
+
+def test_a_tab_built_while_the_config_says_on_shares_from_the_start(tmp_path, monkeypatch):
+    """… and the other way round: a tab built while the config says ON has
+    the server up by the end of its construction (an app restarted with
+    sharing on shares at once — not at the first settings change). Pinned to
+    the loopback, like the page's test."""
+    _qt_app()
+    from dataclasses import replace
+    from config import DeeptorrentConfig
+    from gui import iptv_tab as tab_mod
+    from iptv import sharing
+    real_settings = sharing.settings_from_config
+    monkeypatch.setattr(sharing, "settings_from_config", lambda config: replace(
+        real_settings(config), host="127.0.0.1", ssdp_port=0, discover_port=0,
+        multicast=False, discovery=False))
+    sharing.shutdown()
+    cfg = DeeptorrentConfig()
+    cfg.iptv.cache_dir = str(tmp_path)
+    cfg.iptv.share_enabled = True
+    cfg.iptv.share_username, cfg.iptv.share_password = "dfuser", "a-long-password"
+    cfg.iptv.share_port = 0                                  # any free port
+    with mock.patch.object(tab_mod.IPTVTab, "_refresh", lambda self: None):
+        tab = tab_mod.IPTVTab(cfg)
+    try:
+        server = sharing.current()
+        assert server is not None and server.running and server.port > 0
+        assert server.status()["enabled"] is True
+    finally:
+        _close_tab(tab)
+    assert sharing.current() is None
