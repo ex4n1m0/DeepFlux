@@ -1,0 +1,77 @@
+# DeepFlux API runner: the four functions that used to run on Vercel
+# (download, heartbeat, room, stats), served from a local Node process that
+# Caddy reverse-proxies /api/ to.
+#
+# Install as /etc/systemd/system/deepflux-api.service, then
+#   systemctl daemon-reload && systemctl enable --now deepflux-api
+# Before installing, check where Node is: `command -v node` must print
+# /usr/bin/node. If it prints another path, change ExecStart below to it.
+# Layout and the environment file are described in /opt/deepflux-api/vm/README.md.
+#
+# VALIDATED on the VM on 2026-12-27 (systemd 249, Node 20.20.2): an actual
+# start, and the runner's whole contract read back under this unit
+# (vm-deepflux-loopback-check.sh), with `systemd-analyze security
+# deepflux-api.service` answering 2.6 OK. To read it back after a change:
+#   systemctl start deepflux-api && systemctl status deepflux-api --no-pager
+#   journalctl -u deepflux-api -n 50 --no-pager        # "listening on http://127.0.0.1:8787"
+#   systemctl show deepflux-api -p MemoryHigh -p MemoryMax
+#   # MemoryHigh=157286400
+#   # MemoryMax=209715200
+
+[Unit]
+Description=DeepFlux API runner (download, heartbeat, room, stats)
+# Starts after the dedicated Redis instance, and pulls it in when this service
+# is started on its own.
+After=network.target redis-server@deepflux.service
+Wants=redis-server@deepflux.service
+
+[Service]
+Type=exec
+User=deepflux-api
+Group=deepflux-api
+WorkingDirectory=/opt/deepflux-api/vm
+# Read by systemd as root before the process drops to the service user.
+EnvironmentFile=/etc/deepflux-api/env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /opt/deepflux-api/vm/runner.js
+Restart=always
+RestartSec=3
+
+# Memory. The VM has about 450 MB available, and other services of the owner
+# share it. The runner idles far below this. MemoryHigh makes the kernel
+# reclaim hard above 150M; MemoryMax is the ceiling that keeps one growing
+# runner from taking the other services down: past it the process is killed
+# (the journal then says "code=killed, status=9/KILL") and Restart=always
+# starts it again.
+MemoryHigh=150M
+MemoryMax=200M
+
+# Hardening. No MemoryDenyWriteExecute on purpose: memory that is never
+# writable and executable at once does not suit Node's JIT.
+NoNewPrivileges=true
+# strict: the whole file system is read-only for the service, except what
+# other options grant (its own /tmp, through PrivateTmp). The runner writes
+# nothing to disk, so it needs no ReadWritePaths=.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+SystemCallArchitectures=native
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+# Empty on purpose: the service keeps no capability at all. It runs as its
+# own user and never needs one.
+CapabilityBoundingSet=
+PrivateDevices=yes
+# The system calls the service may make: the set every ordinary service
+# needs (@system-service), the same as the owner's other Node service on that
+# machine (hub-store). A call outside the set is refused with an error
+# (EPERM), never with a signal: Node gets an error it can report, and the
+# process stays up.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

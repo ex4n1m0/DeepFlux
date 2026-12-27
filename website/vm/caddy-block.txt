@@ -1,0 +1,94 @@
+# Site: deepflux.space — DeepFlux product site: static files from /opt/sites/deepflux plus the /api runner on 127.0.0.1:8787
+#
+# VALIDATED on the VM (Caddy 2.11.9) on 2026-12-27, against a COPY of the
+# configuration, as the service's own user — twice: as written here, and
+# before the last block was switched on. So every "MUST pass `caddy
+# validate`" below has passed. What is NOT yet read back is the block's live
+# behaviour: it goes into the real configuration together with the domain's
+# DNS record (no certificate is issued while the name points elsewhere),
+# and then the curl checks in README.md under "Verify from outside" run.
+deepflux.space {
+	# Compress only what compression helps. The installers (*.exe, *.apk) are
+	# already compressed: encoding a 524 MB file on every request would burn
+	# the shared CPUs for nothing, and buffer it. Other already-compressed
+	# types (images, fonts, video), if the site ever gets them, can be added
+	# to the same list. MUST pass `caddy validate` on the VM.
+	@compressable not path *.exe *.apk
+	encode @compressable zstd gzip
+
+	# HSTS used to be set only on the static answers. It now goes on every
+	# answer of this site, the proxied /api answers included. It is set
+	# before any handler runs, and it is an ordinary response header: it
+	# changes nothing for the API's CORS, which is about other headers.
+	# MUST pass `caddy validate` on the VM.
+	header Strict-Transport-Security "max-age=63072000"
+
+	# The four API functions run in a local Node process. Routing /api here,
+	# ahead of the file server, is what keeps api/*.js from ever being served
+	# as a file, even if a copy of that folder ever sits under the site root.
+	# (/api/* also covers the bare /api/.)
+	@api path /api /api/*
+	handle @api {
+		# The runner itself reads at most 64 KiB of a body and answers 413
+		# beyond it. The limit here is above that on purpose, so the edge
+		# never changes the API's contract: it only stops Caddy from
+		# streaming an endless body into a small process. Deliberately NO
+		# server-level `timeouts { read_body ... }`: other sites share this
+		# listener. MUST pass `caddy validate` on the VM.
+		request_body max_size 128KiB
+		reverse_proxy 127.0.0.1:8787
+	}
+
+	# Everything else is static. Caddy's own trailing-slash redirect for
+	# folders (/deepflux -> /deepflux/) is left as it is.
+	handle {
+		root * /opt/sites/deepflux
+		# The cache headers the old platform sent.
+		header Cache-Control "public, max-age=0, must-revalidate"
+		# Windows installers: name the type instead of letting the file server
+		# guess it. defer applies it after the file server has set its own.
+		@exe path *.exe
+		header @exe {
+			defer
+			Content-Type application/vnd.microsoft.portable-executable
+		}
+		# Dotfiles are not part of the site (.gitignore, .vercelignore, a
+		# .vercel/ folder ...), and the site root should never hold any (see
+		# README.md). Belt and braces: any path with a segment that starts
+		# with a dot is a 404. A `path` pattern is exact, a prefix (/x/*) or
+		# a suffix (*.x), so this is the regular-expression form: a pattern
+		# between slashes. MUST pass `caddy validate` on the VM, and the two
+		# curl checks in README.md.
+		@dotfiles path /\/\.[^\/]*(\/|$)/
+		respond @dotfiles 404
+		# Nothing under api/ is ever served as a file, even if a copy of that
+		# folder ends up under the site root and a request reaches this
+		# handler past the /api route above: the file server pretends the
+		# folder does not exist. Caveat: `hide` matches any path component
+		# that STARTS with the given name, so a site file or folder whose
+		# name starts with "api" would be hidden as well. Today there is
+		# none, and it should stay that way:
+		#   find /opt/sites/deepflux -iname 'api*'      # must print nothing
+		# MUST pass `caddy validate` on the VM.
+		file_server {
+			hide api
+		}
+	}
+
+	# Downloads while the runner restarts. While the runner is down or
+	# restarting, /api/download answers 502 (or 503, 504) and the Download
+	# buttons would fail, although download.js itself says the download must
+	# never break. This block answers such errors with the same 302 the
+	# function would have sent (uncounted) when the request was
+	# /api/download?f=<file name>. The target stays on this site: the prefix
+	# is fixed, and the name is checked (letters, digits, dot, dash). Any
+	# other request still gets the plain error.
+	# ON since 2026-12-27: it passed `caddy validate` on the VM, as the
+	# service's own user, against a copy of the configuration. Its live
+	# behaviour is read back once the block is in for good - with the runner
+	# stopped, the three curl checks in README.md ("Verify from outside").
+	handle_errors 502 503 504 {
+		@download expression `{http.request.uri.path} == '/api/download' && {http.request.uri.query.f}.matches('^[A-Za-z0-9.-]+$')`
+		redir @download /deepflux/{http.request.uri.query.f} 302
+	}
+}
