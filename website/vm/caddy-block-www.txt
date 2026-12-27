@@ -1,0 +1,10 @@
+# Site: www.deepflux.space — one permanent redirect to the apex. The old
+# platform answered the www this way by default (a 307 to deepflux.space),
+# so links and bookmarks that carry it keep working; nothing else is served
+# under this name.
+#
+# VALIDATED on the VM (Caddy 2.11.9) on 2026-12-27, against a COPY of the
+# configuration, as the service's own user, together with the apex block.
+www.deepflux.space {
+	redir https://deepflux.space{uri} permanent
+}

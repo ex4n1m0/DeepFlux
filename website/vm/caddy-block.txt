@@ -1,18 +1,19 @@
 # Site: deepflux.space — DeepFlux product site: static files from /opt/sites/deepflux plus the /api runner on 127.0.0.1:8787
 #
 # VALIDATED on the VM (Caddy 2.11.9) on 2026-12-27, against a COPY of the
-# configuration, as the service's own user — twice: as written here, and
-# before the last block was switched on. So every "MUST pass `caddy
-# validate`" below has passed. What is NOT yet read back is the block's live
-# behaviour: it goes into the real configuration together with the domain's
-# DNS record (no certificate is issued while the name points elsewhere),
-# and then the curl checks in README.md under "Verify from outside" run.
+# configuration, as the service's own user — as first written, before the
+# last block was switched on, and again with the installer rule below. So
+# every "MUST pass `caddy validate`" here has passed. What the block does
+# LIVE is read back once it is in the real configuration together with the
+# domain's DNS records; the curl checks are in README.md, "Verify from
+# outside".
 deepflux.space {
 	# Compress only what compression helps. The installers (*.exe, *.apk) are
 	# already compressed: encoding a 524 MB file on every request would burn
-	# the shared CPUs for nothing, and buffer it. Other already-compressed
-	# types (images, fonts, video), if the site ever gets them, can be added
-	# to the same list. MUST pass `caddy validate` on the VM.
+	# the shared CPUs for nothing, and buffer it. (Since 2026-12-27 they are
+	# not served from here at all — the rule further down.) Other
+	# already-compressed types (images, fonts, video), if the site ever gets
+	# them, can be added to the same list. MUST pass `caddy validate` on the VM.
 	@compressable not path *.exe *.apk
 	encode @compressable zstd gzip
 
@@ -22,6 +23,20 @@ deepflux.space {
 	# changes nothing for the API's CORS, which is about other headers.
 	# MUST pass `caddy validate` on the VM.
 	header Strict-Transport-Security "max-age=63072000"
+
+	# The installers are served by the edge network, not from this machine.
+	# Its included traffic is 1 GB a month, the two files are 500 MB and
+	# 213 MB, and the site counts about 120 downloads a month: served from
+	# here they would use up the allowance in a day. They stay in the
+	# deployment that served the whole site until 2026-12-27, reachable as
+	# dl.deepflux.space, and only these two suffixes under /deepflux/ are
+	# sent there. The counted download (/api/download?f=...) still runs
+	# here, and the 302 it answers lands on this rule; so does the fallback
+	# at the end of this block. Nothing else leaves this machine: a page, a
+	# picture or an /api answer under another name is still served here.
+	# MUST pass `caddy validate` on the VM.
+	@installer path /deepflux/*.exe /deepflux/*.apk
+	redir @installer https://dl.deepflux.space{uri} 302
 
 	# The four API functions run in a local Node process. Routing /api here,
 	# ahead of the file server, is what keeps api/*.js from ever being served
@@ -55,11 +70,15 @@ deepflux.space {
 		# Dotfiles are not part of the site (.gitignore, .vercelignore, a
 		# .vercel/ folder ...), and the site root should never hold any (see
 		# README.md). Belt and braces: any path with a segment that starts
-		# with a dot is a 404. A `path` pattern is exact, a prefix (/x/*) or
-		# a suffix (*.x), so this is the regular-expression form: a pattern
-		# between slashes. MUST pass `caddy validate` on the VM, and the two
-		# curl checks in README.md.
-		@dotfiles path /\/\.[^\/]*(\/|$)/
+		# with a dot is a 404. This is the explicit regular-expression
+		# matcher on purpose. The first form — the same expression between
+		# slashes, given to `path` — passed `caddy validate` and matched
+		# NOTHING when read back live (2026-12-27: with a dotfile in place,
+		# the site answered 200 for it); as `path_regexp` it answered 404
+		# in a ten-second experiment on the VM, and ordinary files were
+		# still served. MUST pass `caddy validate` on the VM — and the curl
+		# checks in README.md are the proof, not the validation.
+		@dotfiles path_regexp dotfile (^|/)\.[^/]*(/|$)
 		respond @dotfiles 404
 		# Nothing under api/ is ever served as a file, even if a copy of that
 		# folder ends up under the site root and a request reaches this

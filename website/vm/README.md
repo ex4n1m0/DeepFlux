@@ -47,11 +47,34 @@ files can go back to Vercel unchanged.
 | `runner.test.js` | `node --test runner.test.js`. No network: an in-process fake Redis, and the real function files from `../api`. |
 | `deepflux-api.service` | systemd unit for the runner. |
 | `caddy-block.txt` | The site block for Caddy. |
+| `caddy-block-www.txt` | The block for `www.deepflux.space`: one permanent redirect to the apex. |
 | `redis-deepflux.conf` | Config of the dedicated Redis instance. Written for Redis 6.0.16, the version on the VM. |
 | `redis-deepflux-memory.conf` | A systemd drop-in that caps the memory of that instance. |
 | `README.md` | This file. |
 | `vm-deepflux-install.sh` | Steps 1–5 of "First install" in one go, with no prompt. The two secrets are made on the VM and never printed; a re-run keeps them. |
 | `vm-deepflux-loopback-check.sh` | The runner's contract, read on the VM against `127.0.0.1:8787`: the four functions, what is not served, a body too large, a body that never finishes. Leaves Redis as it found it. |
+
+## Where the site lives (since 2026-12-27, 15:47 UTC)
+
+| What | Where |
+| --- | --- |
+| The pages, and the four functions with their counters | This machine: the site block below, `/opt/sites/deepflux/` and the runner. |
+| The two installers (`DeepFlux10.0Setup.exe`, 500 MB; `DeepFlux-1.4.16-Android.apk`, 213 MB) | Vercel's edge, as `dl.deepflux.space`: the project `deep-flux`'s production deployment, the one that served the whole site until that day. The site block sends `/deepflux/*.exe` and `/deepflux/*.apk` there. |
+| `deepflux.space` | An A record to this machine (`rec_69c1b1694a753a80e46fa8b1`). |
+| `www.deepflux.space` | An A record to this machine (`rec_ab4920dd121b8f2af1a6fda5`); the block there answers one permanent redirect to the apex, as the old platform did by default. |
+| `dl.deepflux.space` | A CNAME to `cname.vercel-dns.com.` (`rec_8b55be20e70fa5a1852e0373`), a domain of the project `deep-flux`, so it follows its production deployments. |
+
+Why the installers are not here: this machine's included traffic is 1 GB a
+month, and the site counts about 120 downloads a month — served from here
+they would have used the allowance up in a day. Vercel's plan includes a
+terabyte, and the files were already in that deployment, so nothing was
+uploaded or built: only the name was added. The count is still made here:
+the Download buttons call `/api/download` on this site, and the 302 it
+answers lands on the rule that sends the file to the edge.
+
+`dl.deepflux.space` is the same deployment, so it also answers the pages
+and the old `/api/*` functions under that name. Nothing links to them; they
+are left as they are.
 
 ## Layout on the VM
 
@@ -65,7 +88,7 @@ files can go back to Vercel unchanged.
 | `/run/redis-deepflux/` | Run directory of the Redis instance, created by systemd at each start. Holds its pid file. |
 | `/etc/systemd/system/redis-server@deepflux.service.d/` | Drop-ins for the Redis instance's unit: the one that runs it as `redis-deepflux` (step 4 below) and `memory.conf`. |
 | `/etc/systemd/system/deepflux-api.service` | The unit. |
-| `/opt/sites/deepflux/` | Static site root, served by Caddy (not from this folder). **Only the site's own files go there**: no dotfiles (`.gitignore`, `.vercelignore`, `.vercel/`), no `vm/`, no `api/`. Caddy answers 404 for dotfiles and never serves `api/` (see `caddy-block.txt`), but they must not be put there in the first place. |
+| `/opt/sites/deepflux/` | Static site root, served by Caddy (not from this folder). **Only the site's own files go there**: no dotfiles (`.gitignore`, `.vercelignore`, `.vercel/`), no `vm/`, no `api/`. Caddy answers 404 for dotfiles and never serves `api/` (see `caddy-block.txt`), but they must not be put there in the first place. The installers are not here any more either (see "Where the site lives"). |
 
 Both `/opt/deepflux-api` folders are owned by `root`, directories `0755`, files
 `0644`: the service user can read its code but not change it.
@@ -234,9 +257,17 @@ Windows while it was built. Run it once on the VM after copying.
 ## Verify from outside
 
 ```sh
-# A counted download: 302 to the installer. Use a file name that exists.
+# The download, hop by hop. Use a file name that exists. Since 2026-12-27
+# the file itself is served by the edge network (dl.deepflux.space) and only
+# the count is made here; a HEAD is never counted, and only the first hop is.
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' 'https://deepflux.space/api/download?f=DeepFlux10.0Setup.exe'
 # 302 https://deepflux.space/deepflux/DeepFlux10.0Setup.exe
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' 'https://deepflux.space/deepflux/DeepFlux10.0Setup.exe'
+# 302 https://dl.deepflux.space/deepflux/DeepFlux10.0Setup.exe
+curl -sI https://dl.deepflux.space/deepflux/DeepFlux10.0Setup.exe | grep -i '^content-length'
+# content-length: 524403836      (the Android one: 222929922)
+curl -sL -r 0-1048575 -o /dev/null -w '%{http_code}, %{size_download} bytes, %{num_redirects} redirects\n' \
+  'https://deepflux.space/api/download?f=DeepFlux10.0Setup.exe'      # 206, 1048576 bytes, 2 redirects
 
 # A name outside the function's pattern: 400, and nothing counted.
 curl -s -w ' %{http_code}\n' 'https://deepflux.space/api/download?f=../etc/passwd'   # bad file 400
@@ -254,20 +285,22 @@ curl -s -i -X OPTIONS https://deepflux.space/api/heartbeat
 # The function source is not downloadable: 404 "not found".
 curl -s -w ' %{http_code}\n' https://deepflux.space/api/download.js
 
-# Static headers, and the installer's content type.
-curl -sI https://deepflux.space/deepflux/ | grep -iE 'cache-control|strict-transport-security'
-curl -sI https://deepflux.space/deepflux/DeepFlux10.0Setup.exe | grep -i '^content-type'
-# application/vnd.microsoft.portable-executable
+# Static headers, and that nothing with an installer's suffix is served here.
+curl -sI https://deepflux.space/deepflux/ | grep -iE 'cache-control|strict-transport-security|^server'
+# Cache-Control: public, max-age=0, must-revalidate
+# Strict-Transport-Security: max-age=63072000
+# Server: Caddy
+curl -s -o /dev/null -w '%{http_code}\n' https://deepflux.space/deepflux/does-not-exist.exe    # 302
 
 # The Caddy edge rules. HSTS on an API answer too:
 curl -sI https://deepflux.space/api/stats | grep -i '^strict-transport-security'
 # A body over the edge limit (128 KiB) never reaches the runner:
 curl -s -o /dev/null -w '%{http_code}\n' -X POST https://deepflux.space/api/heartbeat \
   -H 'content-type: application/json' --data-binary "$(head -c 200000 /dev/zero | tr '\0' a)"      # 413
-# The installer is not compressed on the fly any more:
-curl -sI -H 'Accept-Encoding: zstd, gzip' https://deepflux.space/deepflux/DeepFlux10.0Setup.exe | grep -i '^content-encoding'
-# (prints nothing)
-# The two static guards, with a probe of each (removed again at once):
+# (The installer is not compressed on the fly any more: it is not served
+# from here at all. The edge answers it from its cache, 206 to a range.)
+# The two static guards, with a probe of each (removed again at once). These
+# lines are the PROOF of the dotfiles rule - a validation is not ("Traps met"):
 echo probe | sudo tee /opt/sites/deepflux/.probe >/dev/null
 sudo mkdir -p /opt/sites/deepflux/api && echo probe | sudo tee /opt/sites/deepflux/api/probe.txt >/dev/null
 curl -s -o /dev/null -w '%{http_code}\n' https://deepflux.space/.probe                              # 404
@@ -276,6 +309,12 @@ curl -s -o /dev/null -w '%{http_code}\n' 'https://deepflux.space/api%2Fprobe.txt
 sudo rm -r /opt/sites/deepflux/.probe /opt/sites/deepflux/api
 find /opt/sites/deepflux -iname 'api*'        # must print nothing: `hide api` would hide such a file
 ```
+
+Right after a record changes, a resolver that still holds the old answer
+sends these checks to the old platform — where they pass too, for another
+reason. Pin the names until the record is old (`--resolve
+deepflux.space:443:136.67.243.194`, the same for `www.deepflux.space`) and
+read the `Server` header back: it must say `Caddy`.
 
 On the VM:
 
@@ -310,18 +349,17 @@ The log says `redis: ready` once the connection to Redis is up, and
   counter only for a file that exists under `/deepflux/`) would need the list
   of the real files in the runner.
 - **Downloads while the runner restarts.** The block at the end of
-  `caddy-block.txt` is ON: it passed `caddy validate` on the VM on
-  2026-12-27. Its live behaviour is read back once the block is in for good
-  (the three checks under "Verify from outside", with the runner stopped).
-- **The domain's DNS record, and where the installers are served from.**
-  Everything is installed on the VM and waits for that one record. It is
-  the owner's decision because of egress: the Windows installer is 500 MB
-  and the Android one 213 MB, Google's free allowance is 1 GB a month from
-  this machine, and each Windows download past it costs about 6 cents
-  (an Android one about 2.5). The choices: everything on the VM; the pages
-  on the VM and the installers on a GitHub Release; or the site back on
-  Vercel.
-- **The lifetime counter starts at zero** on the VM (see "First install").
+  `caddy-block.txt` is on. Its live behaviour was read back at the switch on
+  2026-12-27 (the three checks under "Validated on the VM", 7).
+- **Where the installers are served from — decided on 2026-12-27 evening.**
+  The pages and the count are on this machine; the two installers (500 MB
+  and 213 MB) are served by Vercel's edge as `dl.deepflux.space`, inside
+  the hosting plan's included terabyte a month. Served from here they would
+  have used up the machine's included traffic (1 GB a month) in a day. See
+  "Where the site lives".
+- **The lifetime counter was carried over by hand** at the switch (553, on
+  2026-12-27 at about 15:49 UTC). Downloads counted on the old platform in
+  the minutes around it are not in the number.
 - **`hide api` in Caddy** also hides any site file or folder whose name starts
   with "api". There is none today; keep it that way.
 
@@ -405,10 +443,14 @@ touches it: either it prints what is given here, or something is wrong.
    certificate issue or renewal.
 
    On 2026-12-27 the block passed `caddy validate` on the VM, as the
-   service's own user, against a COPY of the configuration — as written, and
-   with the fallback on, which is why it is on. Still open: the live
-   behaviour, until the DNS record is switched; and `/.well-known/` at the
-   first certificate issue.
+   service's own user, against a COPY of the configuration — as written,
+   with the fallback on, and again with the installer rule. It went into
+   the live configuration that evening (15:47 UTC). The two certificates
+   were issued by Let's Encrypt minutes after the names were switched, so
+   the dotfiles rule does not come between Caddy and the ACME challenge.
+   Every rule was then read back live — and one was found not to hold: the
+   dotfiles rule, which had passed the validation, matched nothing. It is
+   `path_regexp` since 15:56 UTC, and the probe answers 404 ("Traps met").
 
   ```sh
    caddy list-modules | grep -E 'caddy\.http\.(handlers\.(encode|headers|request_body|reverse_proxy|file_server|static_response|subroute)|matchers\.(path|not|expression))$'
@@ -439,8 +481,9 @@ touches it: either it prints what is given here, or something is wrong.
    `vm-deepflux-loopback-check.sh` holds the same probe.
 
 7. **The fallback block** (downloads while the runner restarts). It is on
-   since 2026-12-27, and valid; these three read its live behaviour back, once
-   the site's block is in for good:
+   since 2026-12-27. These three read its live behaviour back — done at the
+   switch that evening (15:53 UTC): `302`, `502`, `502`, the counter
+   unchanged, and the runner answering again two seconds after its start:
 
    ```sh
    sudo systemctl stop deepflux-api
@@ -452,17 +495,42 @@ touches it: either it prints what is given here, or something is wrong.
 
 ## Going back to Vercel
 
-The function files never changed, so Vercel serves them again as soon as the
-team is re-enabled and DNS points `deepflux.space` at Vercel. The data does not
-follow: clicks counted on the VM stay in the VM's Redis and Upstash still has
-the number from the day of the switch. Either accept the gap or set the VM's
-`df:dl:total` in Upstash by hand first.
+The function files never changed, so Vercel serves them again as soon as
+DNS points `deepflux.space` at it: remove the two records added at the
+switch (the apex A `rec_69c1b1694a753a80e46fa8b1` and the www A
+`rec_ab4920dd121b8f2af1a6fda5`) and the platform's own default records for
+the apex answer again. `dl.deepflux.space` can stay: it is the project's
+own domain. The data does not follow: clicks counted on the VM stay in the
+VM's Redis and Upstash still has the number from the day of the switch.
+Either accept the gap or set `df:dl:total` in Upstash by hand first.
 
-To retire the VM side: remove the block from Caddy and reload, then
-`sudo systemctl disable --now deepflux-api redis-server@deepflux`.
+To retire the VM side: remove the two blocks from Caddy with the tool and
+reload, then `sudo systemctl disable --now deepflux-api
+redis-server@deepflux`.
 
 ## Traps met
 
+- **`caddy validate` accepts a `path` pattern that matches nothing.** The
+  dotfiles rule was first written as a regular expression between slashes
+  given to `path` (`/\/\.[^\/]*(\/|$)/`). It adapted, it validated, the
+  reload went through — and the site answered 200 for a dotfile in its
+  root (2026-12-27, read back live with a probe in place; nothing had
+  noticed before because the site root holds no dotfile). The same
+  expression as `path_regexp` answered 404 in a ten-second experiment with
+  a throwaway server on a loopback port, with ordinary files still served.
+  A validation proves that a configuration loads; what a rule DOES is read
+  back with the thing it is about in place.
+- **A resolver that still holds the old answer sends "from outside" checks
+  to the old platform.** Right after the switch the public resolvers
+  answered this machine's address and the checking machine's own resolver
+  still answered Vercel's: one run of the checks "passed" against the old
+  deployment. Pin the names (`--resolve`) until the record is old, and read
+  the `Server` header back.
+- **The checks' own downloads are in the public number.** Every counted
+  download of a check is a download. At the switch the counter read 561 =
+  553 carried over + 8 of the checks; it was set back to 553 by hand.
+- **The runner's Redis is named `DEEPFLUX_REDIS_URL`**, not `REDIS_URL`. A
+  script that looks for the other name finds nothing.
 - **Pipelines are not all strings.** The functions send scores, timestamps and
   the 120 s TTL as JSON numbers; the adapter stringifies them.
 - **INCR answers a number, GET a string.** Redis and Upstash both do, and
