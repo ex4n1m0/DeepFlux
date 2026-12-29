@@ -101,6 +101,16 @@ and the DNS record.
   `randomWord()` + four i18n keys) and join.html (gate CSS); bundle rebuilt
   with the site's own command. Verified live: equal widths, 12-char mixed
   word, clipboard round-trip, and a full join.
+- TECHNICAL DETAILS PAGE (owner 2026-12-29: "i miss the technical
+  information, add one button to this page that will open another page with
+  all the technical details"): the landing now has a "Technical details"
+  button below Join → `/details` (details.html) — the how-it-works steps,
+  the security-in-plain-terms cards, the encryption/key-stack/rotation
+  write-up, the hub table (TTLs), the API, the mail budgets, and the FAQ,
+  in the same minimal dark-teal style (content recovered from the original
+  site's index.html in the git mirror, plus the hub facts from this kit).
+  Deployed to both site copies; the Caddy block already serves
+  extensionless clean URLs.
 - LANDING SIMPLIFIED (owner 2026-12-29, "now make this website also much more
   simple without the image"): `index.html` is now a minimal page — the
   wordmark as text, one tagline, one Join button, no images (the old
