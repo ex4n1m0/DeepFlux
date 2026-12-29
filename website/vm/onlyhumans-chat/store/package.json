@@ -1,0 +1,12 @@
+{
+  "name": "hub-store",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Deeparzak's chat mailbox store: a Redis on this machine behind HTTPS, speaking the REST subset the account server's hub routes use (Node stdlib only, no dependencies)",
+  "type": "commonjs",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  }
+}

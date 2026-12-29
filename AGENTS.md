@@ -368,7 +368,9 @@
      DE037B38-0027, $12.30, Pro + Token Pass, issued 2026-12-27; Vercel
      disables ALL its deployments until the owner pays; the VM's Caddy
      `@installer` rule still redirects there, so the fallback is putting the
-     installers back on the VM and disabling that rule — not applied).
+     installers back on the VM and disabling that rule — not applied. The
+     owner paid it the same day ("i have unfreezed vercel") and the 38
+     checks went green again).
   The site's DNS is at Vercel (the domain is registered there):
   `deepflux.space` is an A record to the VM, `dl` a CNAME to
   `cname.vercel-dns.com`. `gcloud` is a `.cmd` shim — a Python
@@ -4386,6 +4388,36 @@
   config round-trip; mic capture and model inference need real hardware.
 
 ## Room subsystem (ircmgr/ + gui/room_tab.py)
+- ROOM CHAT RESTORED (2026-12-29): the OnlyHumans site and its Vercel
+  project were removed on 2026-12-27 (the owner's reorganisation), which
+  took the Room tab down with them. The owner asked for the chat back as
+  ONE GLOBAL ROOM with the word DeepFlux ("lets create a global chat room
+  with the word DeepFlux for that room"), and cancelled the version bump
+  for it ("cancel the version bump for now, just fix the room") — no app
+  code changed, every install heals itself. What now runs, on the VM:
+  `onlyhumans.deepflux.space` (A record `rec_9a87dd5f934e1df54233ea4a`
+  added 2026-12-29) serves the original join portal again; behind it
+  `oh-deepflux-api` (127.0.0.1:3212 — the EIGHT original OnlyHumans hub
+  handlers, bundled) + `oh-deepflux-store` (127.0.0.1:38120 — the
+  byte-identical hub-store program, its own Redis `redis-server@oh2` on
+  127.0.0.1:6380, prefixes `peer:,room:,inbox:,rl:,presence`). The GK is
+  the public OnlyHumans 1.2.0 key; the room DeepFlux (case-insensitive —
+  the app's default word `deepflux` IS it) is
+  `ac8807555299fbba49893fdea1625cc1`. Deeparzak's chat is untouched
+  (its own store 38117 / Redis 6379 / `dm1:` prefixes / account rooms on
+  remote.deepflux.space). The kit, provenance and reinstall recipe:
+  `website/vm/onlyhumans-chat/README.md` (site assets come from the
+  removal backup, `C:\Users\igorc\Documents\_backups\onlyhumans-solaris-
+  removal-2026-12-27\`, not the repo). VERIFIED 2026-12-29: end-to-end
+  two-member chat through the live hub with this repo's own protocol
+  (host + member seated, messages both ways); `/join#room=deepflux` boots
+  in headless Chrome with the word prefilled, no console errors; the full
+  38-check site verification passes (the Vercel edge came back the same
+  day after the owner paid the overdue invoice). PENDING owner request,
+  for the NEXT version bump: the app's dark background should become
+  PURE BLACK instead of the dark grey ("something else i want to change
+  with this new version, is the black background color change it to pure
+  black instead on the dark grey") — the version bump itself is on hold.
 - `ircmgr` is a HISTORICAL name: the IRC client was REMOVED completely in
   4.1, and the homegrown P2P room (ircmgr/room.py, TCP star topology +
   SHARED_ROOM_KEY + website/api/room.js rendezvous) was RETIRED in 5.1.
