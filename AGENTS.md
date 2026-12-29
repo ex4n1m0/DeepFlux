@@ -361,7 +361,14 @@
      apex pinned with `--resolve`, the feed through `parse_feed`, the
      download 302 → 302 → edge 200/206, both pages equal to the repo's,
      the whole installer downloaded back). Each run's one `/api/download`
-     GET is a counted download in the public number.
+     GET is a counted download in the public number. IF THE EDGE ANSWERS
+     402 `DEPLOYMENT_DISABLED` (every Download button lands on a payment
+     page): the timedivision team's Vercel bill is Overdue — `vercel billing
+     overview --scope timedivision` shows the open invoice (met 2026-12-29:
+     DE037B38-0027, $12.30, Pro + Token Pass, issued 2026-12-27; Vercel
+     disables ALL its deployments until the owner pays; the VM's Caddy
+     `@installer` rule still redirects there, so the fallback is putting the
+     installers back on the VM and disabling that rule — not applied).
   The site's DNS is at Vercel (the domain is registered there):
   `deepflux.space` is an A record to the VM, `dl` a CNAME to
   `cname.vercel-dns.com`. `gcloud` is a `.cmd` shim — a Python
