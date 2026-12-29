@@ -4413,7 +4413,11 @@
   (host + member seated, messages both ways); `/join#room=deepflux` boots
   in headless Chrome with the word prefilled, no console errors; the full
   38-check site verification passes (the Vercel edge came back the same
-  day after the owner paid the overdue invoice). GATE PATCH (owner
+  day after the owner paid the overdue invoice). LANDING SIMPLIFIED (owner,
+  same day: "now make this website also much more simple without the image"):
+  onlyhumans.deepflux.space/ is now a minimal page — text wordmark, one
+  tagline, one Join button, no images; the old rooms.html copy stays on
+  /rooms. GATE PATCH (owner
   2026-12-29, "something strange with the logo" → "remove the image,
   remove the title and remove the slogan below the logo"): the join gate
   now shows only the name and word inputs — the logo img, the gate-top

@@ -88,5 +88,10 @@ and the DNS record.
   portal/link-bundle.mjs`), then deployed to both `/opt/sites/onlyhumans`
   and `/opt/oh-deepflux/site`. A real browser join through the rebuilt
   bundle works (gate → chat composer, no failing requests).
+- LANDING SIMPLIFIED (owner 2026-12-29, "now make this website also much more
+  simple without the image"): `index.html` is now a minimal page — the
+  wordmark as text, one tagline, one Join button, no images (the old
+  rooms.html/hero copy stays on /rooms). Deployed to both site copies;
+  rendered in headless Chrome with 0 images, no failed requests.
 - The full 38-check site verification passes (the Vercel edge unfroze the
   same day after the owner paid the overdue invoice).
