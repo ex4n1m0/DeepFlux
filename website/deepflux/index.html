@@ -85,6 +85,20 @@ body {
   border-radius: 18px;
   margin-bottom: 0.4rem;
 }
+/* The wordmark banner (the owner's word of 2026-12-30: the image instead
+   of the name, as the old hero wore it): screen-blend so its black drops
+   into the page background and only the glow composites. */
+.minimalLogo {
+  display: block;
+  width: min(820px, 100%);
+  margin: 0.2rem auto 0;
+}
+.minimalLogo img {
+  display: block;
+  width: 100%;
+  height: auto;
+  mix-blend-mode: screen;
+}
 .minimalName {
   font-family: var(--font-display);
   font-weight: 600;
@@ -167,8 +181,9 @@ a:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; border-ra
 </head>
 <body>
   <main class="minimal">
-    <img class="minimalMark" src="DeepFlux.webp" alt="" width="78" height="78">
-    <h1 class="minimalName">DeepFlux</h1>
+    <h1 class="minimalLogo">
+      <img src="DeepFluxNov2026.webp" width="2057" height="764" fetchpriority="high" decoding="async" alt="DeepFlux">
+    </h1>
     <p class="minimalWhat">Super Intelligent Media Tool</p>
     <p class="minimalSpan">One window. An agent runs every part of it.</p>
     <p class="minimalHow">Free · open source</p>
