@@ -88,6 +88,19 @@ and the DNS record.
   portal/link-bundle.mjs`), then deployed to both `/opt/sites/onlyhumans`
   and `/opt/oh-deepflux/site`. A real browser join through the rebuilt
   bundle works (gate → chat composer, no failing requests).
+- GATE RANDOM WORD (owner 2026-12-29: "add a button to create a room word for
+  people that don't want to think... this word should be like a password with
+  12 characters... the user have the hability to copy that word before
+  pressing the button to enter the room... all 3 box are the same size"): the
+  gate is now stacked — name on top, the word field below it (with a Copy
+  button inside its right edge), the Enter button below that, and "Create
+  random room name" under it; all four share one width. The generator makes a
+  crypto-random 12-character word (upper + lower + digit + symbol, no
+  ambiguous characters) into the word field; Copy puts the current word on
+  the clipboard. Implemented in portal/app.ts (template + handlers +
+  `randomWord()` + four i18n keys) and join.html (gate CSS); bundle rebuilt
+  with the site's own command. Verified live: equal widths, 12-char mixed
+  word, clipboard round-trip, and a full join.
 - LANDING SIMPLIFIED (owner 2026-12-29, "now make this website also much more
   simple without the image"): `index.html` is now a minimal page — the
   wordmark as text, one tagline, one Join button, no images (the old

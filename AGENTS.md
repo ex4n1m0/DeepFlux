@@ -4417,7 +4417,13 @@
   same day: "now make this website also much more simple without the image"):
   onlyhumans.deepflux.space/ is now a minimal page — text wordmark, one
   tagline, one Join button, no images; the old rooms.html copy stays on
-  /rooms. GATE PATCH (owner
+  /rooms. GATE RANDOM WORD (owner, same day): the /join gate is stacked —
+  name on top, word below (Copy button inside its right edge), Enter below,
+  "Create random room name" under it, all the same width; the generator
+  makes a crypto-random 12-character word (upper+lower+digit+symbol, no
+  ambiguous characters) and Copy puts the current word on the clipboard —
+  built in OnlyHumans-main's portal/app.ts + join.html and rebuilt with the
+  site's own command (see website/vm/onlyhumans-chat/README.md). GATE PATCH (owner
   2026-12-29, "something strange with the logo" → "remove the image,
   remove the title and remove the slogan below the logo"): the join gate
   now shows only the name and word inputs — the logo img, the gate-top
