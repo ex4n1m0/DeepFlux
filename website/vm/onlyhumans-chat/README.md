@@ -78,5 +78,15 @@ and the DNS record.
   — the machine's resolver still held the old parking address for a while).
 - The live `/join#room=deepflux` page boots in headless Chrome with the word
   prefilled and no console errors.
+- GATE PATCH (owner 2026-12-29, "something strange with the logo" → "remove
+  the image, remove the title and remove the slogan below the logo"): the
+  join gate's logo `<img class="gate-logo">`, the `gate-top` title line and
+  the `<h2>` slogan are removed from the template in `portal/app.ts` of
+  OnlyHumans-main (three lines) and the bundle was rebuilt with the site's
+  own command (`esbuild portal/app.ts --bundle --minify --format=iife
+  --outdir=join-assets --entry-names=portal-[hash]` + `node
+  portal/link-bundle.mjs`), then deployed to both `/opt/sites/onlyhumans`
+  and `/opt/oh-deepflux/site`. A real browser join through the rebuilt
+  bundle works (gate → chat composer, no failing requests).
 - The full 38-check site verification passes (the Vercel edge unfroze the
   same day after the owner paid the overdue invoice).

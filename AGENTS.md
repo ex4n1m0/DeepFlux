@@ -4413,7 +4413,13 @@
   (host + member seated, messages both ways); `/join#room=deepflux` boots
   in headless Chrome with the word prefilled, no console errors; the full
   38-check site verification passes (the Vercel edge came back the same
-  day after the owner paid the overdue invoice). PENDING owner request,
+  day after the owner paid the overdue invoice). GATE PATCH (owner
+  2026-12-29, "something strange with the logo" → "remove the image,
+  remove the title and remove the slogan below the logo"): the join gate
+  now shows only the name and word inputs — the logo img, the gate-top
+  title and the h2 slogan were removed from `portal/app.ts` (OnlyHumans-
+  main, three lines) and the bundle rebuilt with the site's own command
+  (see website/vm/onlyhumans-chat/README.md). PENDING owner request,
   for the NEXT version bump: the app's dark background should become
   PURE BLACK instead of the dark grey ("something else i want to change
   with this new version, is the black background color change it to pure
