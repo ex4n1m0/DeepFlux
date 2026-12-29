@@ -4423,6 +4423,10 @@
   → /details — the how-it-works, the security cards, the encryption/key-
   stack write-up, the hub table + API + mail budgets and the FAQ, content
   recovered from the original site's index.html in the git mirror.
+  LIVE-ROOMS BUTTON (owner, same day): the details page's hub section has a
+  "Check how many rooms are online" button — one press = exactly ONE GET
+  /api/presence (a bounded scan of live room records + presence tokens),
+  the numbers render beside it, nothing polls.
   GATE RANDOM WORD (owner, same day): the /join gate is stacked —
   name on top, word below (Copy button inside its right edge), Enter below,
   "Create random room name" under it, all the same width; the generator
