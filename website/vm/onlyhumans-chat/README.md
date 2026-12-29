@@ -111,6 +111,14 @@ and the DNS record.
   site's index.html in the git mirror, plus the hub facts from this kit).
   Deployed to both site copies; the Caddy block already serves
   extensionless clean URLs.
+- LIVE-ROOMS BUTTON (owner 2026-12-29, "add a button inside the technical
+  details that will show how many rooms are online... just want to make sure
+  this is not a constant reporting thing"): the details page's hub section
+  has a "Check how many rooms are online" button — one press makes exactly
+  ONE GET /api/presence (a bounded scan of the live room records + presence
+  tokens, the route already answered `{online, rooms}`), the numbers render
+  beside it, and nothing polls. Verified in headless Chrome: 1 presence call
+  per press, 0 further calls after 6.5 s of waiting.
 - LANDING SIMPLIFIED (owner 2026-12-29, "now make this website also much more
   simple without the image"): `index.html` is now a minimal page — the
   wordmark as text, one tagline, one Join button, no images (the old
