@@ -1,24 +1,24 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-zcode-design>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DeepFlux — Super Intelligent Media Tool</title>
-<meta name="description" content="DeepFlux — a free, open-source, AI-powered download manager with a built-in browser, media player, community chat room, and file manager. The agent drives the whole app.">
-<meta name="theme-color" content="#050507">
+<meta name="description" content="DeepFlux is a free, open-source Windows app that unites a BitTorrent engine, a direct-download manager, a Chromium browser, an IPTV player with guide, a file manager and a local AI — driven by an agent with 100 built-in tools. Android companion included.">
+<meta name="theme-color" content="#05060a">
 <link rel="icon" type="image/webp" href="DeepFlux.webp">
 <!-- Open Graph -->
 <meta property="og:title" content="DeepFlux — Super Intelligent Media Tool">
-<meta property="og:description" content="Super-intelligent, open-source download manager with a built-in browser, media player, community room and file manager — the agent runs all of it. Free for Windows and Android.">
-<meta property="og:image" content="https://deepflux.space/deepflux/DeepOG6.jpg">
+<meta property="og:description" content="Torrents, direct downloads, live TV, a Chromium browser, a file manager and a local AI — in one window an agent can drive. Free and open source for Windows and Android.">
+<meta property="og:image" content="https://deepflux.space/deepflux/DeepOG7.jpg">
 <meta property="og:url" content="https://deepflux.space/deepflux/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="DeepFlux">
 <!-- Twitter Card -->
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="DeepFlux — Super Intelligent Media Tool">
-<meta name="twitter:description" content="Super-intelligent, open-source download manager with a built-in browser, media player, community room and file manager — the agent runs all of it. Free for Windows and Android.">
-<meta name="twitter:image" content="https://deepflux.space/deepflux/DeepOG6.jpg">
+<meta name="twitter:description" content="Torrents, direct downloads, live TV, a Chromium browser, a file manager and a local AI — in one window an agent can drive. Free and open source for Windows and Android.">
+<meta name="twitter:image" content="https://deepflux.space/deepflux/DeepOG7.jpg">
 <link rel="canonical" href="https://deepflux.space/deepflux/">
 <link rel="alternate" hreflang="en" href="https://deepflux.space/deepflux/">
 <link rel="alternate" hreflang="zh-CN" href="https://deepflux.space/deepflux/zh/">
@@ -32,7 +32,7 @@
   font-weight: 100 900;
   font-display: swap;
   src: url("fonts/Inter-var.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+20AC, U+FFFD;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FFFD;
 }
 @font-face {
   font-family: "Space Grotesk";
@@ -40,27 +40,30 @@
   font-weight: 100 900;
   font-display: swap;
   src: url("fonts/SpaceGrotesk-var.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+20AC, U+FFFD;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FFFD;
 }
 </style>
 <style>
   :root {
-    --bg: #050507;
-    --ink: #eef4ff;
-    --muted: rgba(238, 244, 255, 0.70);
-    --faint: rgba(238, 244, 255, 0.72);
-    --ghost: rgba(238, 244, 255, 0.66);
+    --bg: #05060a;
+    --ink: #f2f6fd;
+    --muted: rgba(232, 238, 250, 0.76);
+    --faint: rgba(226, 233, 245, 0.62);
     --line: rgba(255, 255, 255, 0.08);
-    --card: rgba(255, 255, 255, 0.024);
+    --line-2: rgba(255, 255, 255, 0.16);
+    --card: linear-gradient(180deg, rgba(255, 255, 255, 0.052), rgba(255, 255, 255, 0.018));
+    --flash: rgba(255, 255, 255, 0.032);
     --cyan: #5bc8f5;
     --blue: #4f7df9;
     --violet: #8b5cf6;
     --magenta: #b44bf0;
     --green: #4ade80;
-    --grad: linear-gradient(90deg, #5bc8f5 0%, #4f7df9 42%, #8b5cf6 72%, #b44bf0 100%);
+    --grad: linear-gradient(90deg, #5bc8f5 0%, #4f7df9 40%, #8b5cf6 72%, #b44bf0 100%);
     --font-display: "Space Grotesk", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
     --font-body: "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
     --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
+    --ease: cubic-bezier(0.2, 0, 0, 1);
+    --shell: 1180px;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html { scroll-behavior: smooth; }
@@ -73,715 +76,684 @@
     font-size: 16px;
     line-height: 1.6;
     min-height: 100vh;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-start;
+    -webkit-font-smoothing: antialiased;
   }
   ::selection { background: rgba(139, 92, 246, 0.45); }
   :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; border-radius: 4px; }
+  a { color: inherit; }
+  img { max-width: 100%; }
+  h1, h2, h3, h4 { text-wrap: balance; }
+  p { text-wrap: pretty; }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+  .sprite svg, .ico svg, .mark svg { display: block; }
 
   a.skip {
     position: absolute; left: -9999px; top: 0; z-index: 100;
-    background: var(--ink); color: #050507;
+    background: var(--ink); color: #05060a;
     padding: 10px 18px; border-radius: 0 0 12px 0;
-    font-weight: 600; font-size: 0.85rem; text-decoration: none;
+    font-weight: 600; font-size: 0.875rem; text-decoration: none;
   }
   a.skip:focus { left: 0; }
 
   /* ---- Ambient background: echoes the wordmark's cyan→violet bloom ---- */
   .ambient {
-    position: fixed;
-    inset: 0;
-    z-index: -2;
-    pointer-events: none;
+    position: fixed; inset: 0; z-index: -2; pointer-events: none;
     background:
-      radial-gradient(52rem 30rem at 12% -6%, rgba(43, 122, 245, 0.14), transparent 60%),
-      radial-gradient(46rem 28rem at 88% -4%, rgba(139, 92, 246, 0.12), transparent 60%),
-      radial-gradient(40rem 26rem at 50% 118%, rgba(76, 201, 240, 0.05), transparent 65%);
+      radial-gradient(54rem 30rem at 10% -8%, rgba(43, 122, 245, 0.13), transparent 62%),
+      radial-gradient(46rem 28rem at 90% -6%, rgba(139, 92, 246, 0.12), transparent 62%),
+      radial-gradient(40rem 26rem at 50% 112%, rgba(76, 201, 240, 0.05), transparent 65%);
   }
   .grid-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
+    position: fixed; inset: 0; z-index: -1; pointer-events: none;
     background-image:
-      linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
-    background-size: 56px 56px;
-    -webkit-mask-image: radial-gradient(72rem 44rem at 50% 0%, #000 30%, transparent 78%);
-            mask-image: radial-gradient(72rem 44rem at 50% 0%, #000 30%, transparent 78%);
+      linear-gradient(rgba(255, 255, 255, 0.026) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.026) 1px, transparent 1px);
+    background-size: 64px 64px;
+    -webkit-mask-image: radial-gradient(72rem 46rem at 50% 0%, #000 28%, transparent 78%);
+            mask-image: radial-gradient(72rem 46rem at 50% 0%, #000 28%, transparent 78%);
+  }
+  .scroll-progress {
+    position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 80;
+    background: var(--grad);
+    transform-origin: 0 50%; transform: scaleX(0);
+    pointer-events: none;
   }
 
-  .page {
-    width: 100%;
-    max-width: 1080px;
-    /* margin auto: .page also lives inside the full-width .topbar, where it
-       is a plain block child — without this the nav column sits flush left
-       while main.page (a flex child of body) is centered. */
-    margin: 0 auto;
-    padding: 0 24px;
-  }
-
-  /* ---- Sibling-projects row (lives in the footer) ---- */
-  .kin-row {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-wrap: wrap;
-    gap: 6px 14px;
-    padding: 4px 0;
-    font-size: 0.74rem;
-    color: var(--ghost);
-  }
-  .kin-label {
-    font-size: 0.62rem;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: var(--ghost);
-  }
-  .kin-sep { width: 3px; height: 3px; border-radius: 50%; background: rgba(238, 244, 255, 0.22); }
-  a.kin-link {
-    color: var(--faint);
-    text-decoration: none;
-    white-space: nowrap;
-    transition: color 0.2s;
-  }
-  a.kin-link b { font-weight: 600; color: var(--muted); }
-  a.kin-link:hover, a.kin-link:focus-visible { color: var(--ink); }
-  a.kin-link:hover b, a.kin-link:focus-visible b { color: var(--ink); }
+  .shell { width: 100%; max-width: var(--shell); margin: 0 auto; padding: 0 clamp(20px, 4vw, 40px); }
+  main.shell { display: block; }
 
   /* ---- Sticky top bar ---- */
   .topbar {
-    position: sticky;
-    top: 0;
-    z-index: 40;
-    width: 100%;
-    background: rgba(5, 5, 7, 0.78);
-    -webkit-backdrop-filter: blur(16px);
-            backdrop-filter: blur(16px);
+    position: sticky; top: 0; z-index: 60; width: 100%;
+    background: rgba(5, 6, 10, 0.74);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+            backdrop-filter: blur(18px) saturate(140%);
     border-bottom: 1px solid var(--line);
   }
-  nav.top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    padding: 12px 0;
-  }
-  nav.top .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    text-decoration: none;
-    color: var(--ink);
-  }
-  nav.top .brand img { width: 26px; height: 26px; display: block; }
-  nav.top .brand span {
-    font-family: var(--font-display);
-    font-weight: 600;
-    font-size: 1.05rem;
-    letter-spacing: 0.01em;
-  }
-  nav.top ul {
-    list-style: none;
-    display: flex;
-    align-items: center;
-    gap: 24px;
-  }
-  nav.top a.navlink {
-    color: var(--muted);
-    text-decoration: none;
-    font-size: 0.88rem;
-    letter-spacing: 0.02em;
-    transition: color 0.2s;
-  }
-  nav.top a.navlink:hover, nav.top a.navlink:focus-visible { color: var(--ink); }
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 5px 13px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.03);
-    font-size: 0.76rem;
-    letter-spacing: 0.07em;
-    color: var(--muted);
+  nav.top { display: flex; align-items: center; gap: 14px; height: 62px; }
+  .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); flex-shrink: 0; }
+  .brand img { width: 28px; height: 28px; display: block; }
+  .brand span { font-family: var(--font-display); font-weight: 600; font-size: 1.06rem; letter-spacing: 0.01em; }
+  .nav-links { list-style: none; display: flex; align-items: center; gap: 2px; margin-left: 12px; flex: 1; }
+  a.navlink {
+    position: relative; display: inline-block; padding: 8px 11px; border-radius: 8px;
+    color: var(--faint); text-decoration: none; font-size: 0.86rem; letter-spacing: 0.01em;
+    transition: color 0.15s var(--ease), background 0.15s var(--ease);
     white-space: nowrap;
+  }
+  a.navlink:hover { color: var(--ink); background: rgba(255, 255, 255, 0.04); }
+  a.navlink[aria-current="true"] { color: var(--ink); }
+  a.navlink[aria-current="true"]::after {
+    content: ""; position: absolute; left: 11px; right: 11px; bottom: 1px; height: 1.5px;
+    background: var(--grad); border-radius: 1px;
+  }
+  .nav-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px;
+    background: rgba(255, 255, 255, 0.03); font-size: 0.8rem; letter-spacing: 0.04em;
+    color: var(--muted); white-space: nowrap;
   }
 
   /* ---- Language switcher (top-right nav) ---- */
   details.lang { position: relative; }
   details.lang > summary {
-    list-style: none;
-    cursor: pointer;
-    user-select: none;
-    gap: 7px;
-    transition: color 0.2s, border-color 0.2s;
+    list-style: none; cursor: pointer; user-select: none;
+    transition: color 0.15s var(--ease), border-color 0.15s var(--ease);
   }
   details.lang > summary::-webkit-details-marker { display: none; }
   details.lang > summary:hover,
-  details.lang > summary:focus-visible { color: var(--ink); border-color: rgba(255, 255, 255, 0.28); }
+  details.lang > summary:focus-visible { color: var(--ink); border-color: var(--line-2); }
   .lang-menu {
-    position: absolute;
-    right: 0;
-    top: calc(100% + 10px);
-    min-width: 150px;
-    padding: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 12px;
-    background: rgba(10, 12, 18, 0.94);
-    -webkit-backdrop-filter: blur(16px);
-            backdrop-filter: blur(16px);
-    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
-    z-index: 60;
+    position: absolute; right: 0; top: calc(100% + 10px); min-width: 156px; padding: 6px;
+    border: 1px solid var(--line-2); border-radius: 12px;
+    background: rgba(9, 11, 18, 0.96);
+    -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55); z-index: 70;
   }
   .lang-menu a {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 9px 12px;
-    border-radius: 8px;
-    font-size: 0.84rem;
-    color: var(--muted);
-    text-decoration: none;
-    white-space: nowrap;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 12px; border-radius: 8px; font-size: 0.86rem; color: var(--muted);
+    text-decoration: none; white-space: nowrap;
   }
   .lang-menu a:hover, .lang-menu a:focus-visible { background: rgba(255, 255, 255, 0.05); color: var(--ink); }
   .lang-menu a[aria-current="true"] { color: var(--ink); font-weight: 600; }
-  .lang-menu a .check { color: var(--cyan); font-size: 0.8rem; }
+  .lang-menu a .check { color: var(--cyan); font-size: 0.82rem; }
 
   /* ---- Buttons ---- */
   a.btn, button.btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    text-decoration: none;
-    border-radius: 999px;
-    padding: 14px 30px;
-    font-family: var(--font-display);
-    font-size: 0.95rem;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    cursor: pointer;
-    transition: transform 0.2s ease, box-shadow 0.25s ease, border-color 0.25s ease, background 0.25s ease, color 0.2s ease;
+    display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+    text-decoration: none; border-radius: 999px; padding: 13px 28px;
+    font-family: var(--font-display); font-size: 0.95rem; font-weight: 600;
+    letter-spacing: 0.03em; cursor: pointer; border: 1px solid transparent;
+    transition: transform 0.18s var(--ease), box-shadow 0.22s var(--ease), border-color 0.22s var(--ease), background 0.22s var(--ease), color 0.18s var(--ease);
   }
   a.btn-primary, button.btn-primary {
     color: #fff;
-    background: linear-gradient(90deg, rgba(91, 200, 245, 0.16), rgba(79, 125, 249, 0.20) 45%, rgba(139, 92, 246, 0.22));
-    border: 1px solid rgba(139, 92, 246, 0.55);
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.03) inset, 0 10px 42px rgba(79, 125, 249, 0.28);
+    background: linear-gradient(180deg, rgba(91, 200, 245, 0.18), rgba(79, 125, 249, 0.20) 45%, rgba(139, 92, 246, 0.26));
+    border-color: rgba(164, 124, 255, 0.55);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 10px 36px rgba(79, 125, 249, 0.26);
   }
   a.btn-primary:hover, a.btn-primary:focus-visible,
   button.btn-primary:hover, button.btn-primary:focus-visible {
-    transform: translateY(-2px);
-    border-color: rgba(180, 75, 240, 0.75);
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.05) inset, 0 14px 56px rgba(139, 92, 246, 0.42);
+    transform: translateY(-1px);
+    border-color: rgba(190, 140, 255, 0.8);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 14px 46px rgba(139, 92, 246, 0.38);
   }
   a.btn-ghost {
-    color: var(--muted);
-    border: 1px solid var(--line);
-    background: rgba(255, 255, 255, 0.02);
+    color: var(--muted); border-color: var(--line-2); background: rgba(255, 255, 255, 0.025);
   }
   a.btn-ghost:hover, a.btn-ghost:focus-visible {
-    color: var(--ink);
-    border-color: rgba(255, 255, 255, 0.28);
-    transform: translateY(-2px);
+    color: var(--ink); border-color: rgba(255, 255, 255, 0.34); transform: translateY(-1px);
   }
-  .btn-xl { padding: 17px 42px; font-size: 1.04rem; }
-  .btn-nav { padding: 9px 20px; font-size: 0.84rem; white-space: nowrap; }
-  .btn-panel { padding: 12px 26px; font-size: 0.9rem; white-space: nowrap; }
-  a.btn svg { flex-shrink: 0; }
+  .btn-xl { padding: 15px 30px; font-size: 0.99rem; }
+  .btn-nav { padding: 8px 17px; font-size: 0.84rem; letter-spacing: 0.02em; white-space: nowrap; }
+  .btn-panel { padding: 11px 20px; font-size: 0.88rem; letter-spacing: 0.02em; white-space: nowrap; }
+  a.btn svg, button.btn svg { flex-shrink: 0; }
 
   /* ---- Hero ---- */
-  header.hero { text-align: center; padding: 28px 0 0; }
-  header.hero .eyebrow {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    gap: 9px;
-    font-size: 0.78rem;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: var(--faint);
-    margin-bottom: 14px;
+  header.hero { text-align: center; padding: clamp(40px, 6vw, 70px) 0 0; }
+  .eyebrow {
+    display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+    font-family: var(--font-mono); font-size: 0.76rem; letter-spacing: 0.16em;
+    text-transform: uppercase; color: var(--faint); margin-bottom: 10px;
   }
-  header.hero .eyebrow .spark {
-    width: 7px; height: 7px; border-radius: 50%;
-    background: var(--cyan);
-    box-shadow: 0 0 12px 2px rgba(91, 200, 245, 0.65);
-    animation: breathe 3.2s ease-in-out infinite;
+  .eyebrow .spark {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--cyan);
+    box-shadow: 0 0 10px 2px rgba(91, 200, 245, 0.65);
   }
-  @keyframes breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+  .eyebrow .sep { width: 1px; height: 11px; background: rgba(255, 255, 255, 0.2); }
+  .eyebrow a.eyebrow-link {
+    display: inline-block; padding: 4px 2px; margin: -4px 0;
+    color: var(--ink); text-decoration: none;
+    border-bottom: 1px solid rgba(139, 92, 246, 0.55);
+    transition: color 0.15s var(--ease), border-color 0.15s var(--ease);
+  }
+  .eyebrow a.eyebrow-link:hover, .eyebrow a.eyebrow-link:focus-visible { color: var(--cyan); border-color: var(--cyan); }
+  /* Hero wordmark banner (DeepFluxNov2026.webp): screen-blend the image so its
+     black drops into the page background and only the glow composites. */
+  .hero-banner { display: block; width: min(920px, 100%); margin: 0 auto; }
+  .hero-banner img { display: block; width: 100%; height: auto; mix-blend-mode: screen; }
   header.hero h1 {
-    /* Caption UNDER the wordmark banner (owner decision 2026-11-07): the
-       banner is the hero; the slogan is its smaller title. */
-    font-family: var(--font-display);
-    font-weight: 700;
-    font-size: clamp(1.4rem, 2.4vw, 1.9rem);
-    line-height: 1.2;
-    letter-spacing: -0.01em;
-    color: var(--ink);
-    text-align: center;
-    margin: 20px 0 34px;
+    font-family: var(--font-display); font-weight: 600;
+    font-size: clamp(1.7rem, 2.7vw, 2.4rem); line-height: 1.14; letter-spacing: -0.02em;
+    color: var(--ink); margin: 26px auto 16px; max-width: 24ch;
   }
-  /* Hero wordmark banner (DeepFluxNov2026.webp, added 2026-11-07): the
-     glow art is baked onto a near-black canvas — screen-blend the image so
-     its black drops into the page background and only the glow composites.
-     The rotating sphere mark it replaced moved to the page foot
-     (section.closing below). */
-  header.hero .hero-banner {
-    display: block;
-    width: min(880px, 100%);
-    margin: 0 auto;
+  .hero-lead {
+    font-size: clamp(1.02rem, 1.35vw, 1.18rem); line-height: 1.62; color: var(--muted);
+    max-width: 47rem; margin: 0 auto;
   }
-  header.hero .hero-banner img {
-    display: block;
-    width: 100%;
-    height: auto;
-    mix-blend-mode: screen;
+  .hero-note { margin-top: 12px; font-size: 0.92rem; color: var(--faint); }
+  .hero-note a {
+    color: var(--cyan); text-decoration: underline; text-underline-offset: 3px;
+    text-decoration-color: rgba(91, 200, 245, 0.45);
   }
+  .hero-note a:hover, .hero-note a:focus-visible { color: var(--ink); }
 
-  /* Closing mark at the foot of the page: the rotating logo that used to
-     sit in the hero (moved 2026-11-07). */
-  section.closing { display: flex; justify-content: center; padding: 88px 0 0; }
-  .banner-glow {
-    position: relative;
-    display: block;
-    /* Logo mark cropped tight to its artwork (DeepFlux-rot.webp —
-       rotated 90° CW in the file): halved from the previous 520px width
-       (owner decision 2026-11-06) — the ~16% transparent padding is gone,
-       so this is the mark's VISUAL width. */
-    width: min(260px, 100%);
-    margin: 0 auto;
-  }
-  .banner-glow::before {
-    content: "";
-    position: absolute;
-    inset: -14%;
-    background: radial-gradient(58% 58% at 40% 50%, rgba(79, 125, 249, 0.22), transparent 70%),
-                radial-gradient(52% 56% at 68% 46%, rgba(139, 92, 246, 0.18), transparent 70%);
-    filter: blur(22px);
-  }
-  img.banner {
-    position: relative;
-    width: 100%;
-    height: auto;
-    display: block;
-    margin: 0 auto;
-  }
-  .hero-copy { margin: 14px auto 0; }
-  .hero-copy p {
-    font-size: 1.05rem;
-    line-height: 1.65;
-    color: var(--muted);
-    letter-spacing: 0.01em;
-  }
-  .hero-copy .v-note { margin-top: 6px; font-size: 0.95rem; }
-  .hero-copy a.v-link {
-    color: var(--cyan);
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
-  .hero-copy a.v-link:hover, .hero-copy a.v-link:focus-visible { color: var(--ink); }
-
-  section.cta { text-align: center; padding: 30px 0 0; }
-  .cta-row { display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; }
+  section.cta { text-align: center; padding: 28px 0 0; }
+  .cta-row { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; }
   p.meta-row {
-    margin-top: 18px;
-    font-size: 0.82rem;
-    letter-spacing: 0.06em;
-    color: var(--faint);
+    margin-top: 18px; font-size: 0.875rem; letter-spacing: 0.02em; color: var(--faint);
   }
-  p.meta-row .live { color: var(--faint); }
-  p.meta-row .live:not([hidden])::before { content: " · "; color: var(--ghost); }
-  p.live .dot {
-    display: inline-block;
-    width: 7px; height: 7px; border-radius: 50%;
-    background: var(--green);
-    box-shadow: 0 0 10px 1px rgba(74, 222, 128, 0.55);
-    margin-right: 7px;
-    vertical-align: 1px;
+  p.meta-row .live:not([hidden])::before { content: " · "; color: var(--faint); }
+  p.live .dot, p.meta-row .live .dot {
+    display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--green); box-shadow: 0 0 10px 1px rgba(74, 222, 128, 0.55);
+    margin-right: 6px; vertical-align: 1px;
   }
 
   /* ---- Try-asking prompts (click to copy) ---- */
   .prompt-row {
-    margin-top: 18px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-wrap: wrap;
-    gap: 8px 10px;
+    margin-top: 20px; display: flex; align-items: center; justify-content: center;
+    flex-wrap: wrap; gap: 8px 8px;
   }
   .prompt-row .try-lbl {
-    font-size: 0.66rem;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--ghost);
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.12em;
+    text-transform: uppercase; color: var(--faint); margin-right: 4px;
   }
   button.prompt {
-    appearance: none;
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    padding: 7px 14px;
-    font-family: var(--font-body);
-    font-size: 0.78rem;
-    line-height: 1.4;
-    color: var(--faint);
-    cursor: pointer;
-    transition: color 0.2s, border-color 0.2s, background 0.2s;
+    appearance: none; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line);
+    border-radius: 999px; padding: 7px 14px; font-family: var(--font-body);
+    font-size: 0.875rem; line-height: 1.4; color: var(--muted); cursor: pointer;
+    transition: color 0.15s var(--ease), border-color 0.15s var(--ease), background 0.15s var(--ease);
   }
   button.prompt:hover, button.prompt:focus-visible {
-    color: var(--ink);
-    border-color: rgba(255, 255, 255, 0.28);
-    background: rgba(255, 255, 255, 0.06);
+    color: var(--ink); border-color: var(--line-2); background: rgba(255, 255, 255, 0.06);
   }
 
-  /* ---- Hero app window (real capture; the titlebar is decorative chrome) ---- */
+  /* ---- Real-capture window frame ---- */
+  .showcase { margin: clamp(36px, 5vw, 54px) auto 0; position: relative; }
+  .showcase::before {
+    content: ""; position: absolute; z-index: -1; inset: 6% 5% -4% 5%;
+    background: radial-gradient(58% 58% at 50% 46%, rgba(79, 125, 249, 0.20), rgba(139, 92, 246, 0.10) 56%, transparent 78%);
+    filter: blur(44px); pointer-events: none;
+  }
   .shot {
-    margin: 44px auto 0;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 18px;
-    background: linear-gradient(180deg, rgba(255,255,255,0.035), rgba(255,255,255,0.012));
-    box-shadow: 0 34px 90px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.02) inset;
-    overflow: hidden;
-    text-align: left;
+    border: 1px solid rgba(255, 255, 255, 0.11); border-radius: 16px;
+    background: rgba(9, 11, 18, 0.72);
+    box-shadow: 0 40px 90px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(0, 0, 0, 0.45);
+    overflow: hidden; text-align: left;
   }
   .shot-titlebar {
-    display: flex; align-items: center; gap: 8px;
-    padding: 11px 16px;
-    border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+    border-bottom: 1px solid var(--line); background: rgba(255, 255, 255, 0.02);
   }
-  .shot-titlebar .dot { width: 10px; height: 10px; border-radius: 50%; background: rgba(255,255,255,0.14); }
+  .shot-titlebar .dot { width: 9px; height: 9px; border-radius: 50%; background: rgba(255, 255, 255, 0.14); }
   .shot-titlebar .title {
-    flex: 1; text-align: center;
-    font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase;
-    color: var(--ghost);
+    flex: 1; text-align: center; font-family: var(--font-mono); font-size: 0.75rem;
+    letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint);
   }
   .shot-capture { display: block; width: 100%; height: auto; }
-  .shot-caption {
-    margin: 16px auto 0;
-    max-width: 660px;
-    text-align: center;
-    font-size: 0.8rem;
-    line-height: 1.6;
-    color: var(--ghost);
+  .showcase--flush { margin-top: 0; }
+  #command, #room, #health { scroll-margin-top: 84px; }
+  figure.showcase figcaption {
+    display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 4px 12px;
+    margin-top: 16px; font-size: 0.875rem; line-height: 1.6; color: var(--faint); text-align: center;
+  }
+  .cap-tag {
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--faint);
   }
 
-  /* ---- Sections ---- */
-  section.block { padding: 64px 0 0; scroll-margin-top: 84px; }
-  .section-head { text-align: center; margin-bottom: 40px; }
-  .section-head .kicker {
-    font-size: 0.75rem;
-    letter-spacing: 0.22em;
-    text-transform: uppercase;
-    color: var(--ghost);
-    margin-bottom: 12px;
+  /* ---- By the numbers ---- */
+  .stats {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    margin-top: clamp(46px, 6vw, 76px);
+    border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
   }
-  .section-head h2 {
-    font-family: var(--font-display);
-    font-size: clamp(1.5rem, 3.2vw, 2.1rem);
-    font-weight: 600;
-    letter-spacing: 0.01em;
-    background: var(--grad);
-    -webkit-background-clip: text;
-            background-clip: text;
-    -webkit-text-fill-color: transparent;
-    color: transparent;
+  .stat { padding: 26px 20px 24px; border-left: 1px solid var(--line); }
+  .stat:first-child { border-left: 0; padding-left: 0; }
+  .stat .n {
+    display: block; font-family: var(--font-display); font-weight: 600;
+    font-size: clamp(1.7rem, 2.5vw, 2.3rem); line-height: 1; letter-spacing: -0.02em;
+    color: var(--ink); font-variant-numeric: tabular-nums;
+  }
+  .stat .l {
+    display: block; margin-top: 10px; font-size: 0.75rem; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--faint); line-height: 1.5;
   }
 
-  /* ---- Meet the agent ---- */
-  .agent-grid {
-    display: grid;
-    grid-template-columns: 1.02fr 1fr;
-    gap: 44px;
-    align-items: center;
+  /* ---- Chapter structure: editorial index column + content ---- */
+  section.chapter { padding-top: clamp(78px, 10vw, 132px); scroll-margin-top: 76px; }
+  .section-head {
+    display: grid; grid-template-columns: clamp(44px, 6vw, 90px) minmax(0, 1fr);
+    margin-bottom: clamp(28px, 4vw, 46px);
   }
-  /* the framed capture inside the grid doesn't want the hero shot's top margin */
-  .agent-grid .shot { margin-top: 0; }
-  ul.agent-points { list-style: none; display: flex; flex-direction: column; gap: 13px; }
-  ul.agent-points li {
-    position: relative;
-    padding-left: 26px;
-    font-size: 0.92rem;
-    line-height: 1.55;
-    color: var(--faint);
+  .section-index {
+    font-family: var(--font-mono); font-size: 0.8rem; letter-spacing: 0.1em;
+    color: var(--faint); padding-top: 5px;
   }
-  ul.agent-points li::before {
-    content: "✦";
-    position: absolute; left: 2px; top: 0;
-    color: var(--cyan);
-    font-size: 0.85rem;
-    text-shadow: 0 0 10px rgba(91, 200, 245, 0.6);
+  .kicker {
+    display: flex; align-items: center; gap: 10px;
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.16em;
+    text-transform: uppercase; color: var(--faint); margin-bottom: 14px;
   }
-  ul.agent-points li b { color: var(--muted); font-weight: 600; }
+  .kicker::before { content: ""; width: 22px; height: 1px; background: var(--grad); flex-shrink: 0; }
+  section.chapter h2 {
+    font-family: var(--font-display); font-weight: 600;
+    font-size: clamp(1.75rem, 3.2vw, 2.7rem); line-height: 1.1; letter-spacing: -0.022em;
+    max-width: 30ch; color: var(--ink);
+  }
+  .lede {
+    margin-top: 18px; font-size: clamp(1rem, 1.25vw, 1.12rem); line-height: 1.62;
+    color: var(--muted); max-width: 64ch;
+  }
 
-  /* ---- Capabilities bento ---- */
-  .bento {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 14px;
+  /* ---- Feature cards ---- */
+  .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .cards--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .card {
+    position: relative; padding: clamp(20px, 1.9vw, 26px);
+    border: 1px solid var(--line); border-radius: 16px; background: var(--card);
+    transition: border-color 0.2s var(--ease), transform 0.2s var(--ease), background 0.25s var(--ease);
+    isolation: isolate;
   }
-  .tile {
-    position: relative;
-    padding: 22px 20px 20px;
-    border: 1px solid var(--line);
-    border-radius: 16px;
+  .card::before {
+    content: ""; position: absolute; top: 0; left: 12%; right: 12%; height: 1px;
+    background: var(--grad); opacity: 0; transition: opacity 0.25s var(--ease);
+  }
+  .card:hover, .card:focus-within {
+    transform: translateY(-2px); border-color: rgba(139, 92, 246, 0.34);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.022));
+  }
+  .card:hover::before, .card:focus-within::before { opacity: 0.85; }
+  .ico {
+    width: 38px; height: 38px; display: grid; place-items: center; border-radius: 11px;
+    border: 1px solid rgba(91, 200, 245, 0.24); color: var(--cyan);
+    background: linear-gradient(135deg, rgba(91, 200, 245, 0.12), rgba(139, 92, 246, 0.14));
+    margin-bottom: 16px;
+  }
+  .ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .card h3 {
+    font-family: var(--font-display); font-size: 1.04rem; font-weight: 600;
+    letter-spacing: -0.005em; margin-bottom: 8px; color: var(--ink);
+  }
+  .card p { font-size: 0.93rem; line-height: 1.62; color: var(--muted); }
+  .card p b, .card p strong { color: var(--ink); font-weight: 600; }
+  .card p code, .lede code, .spec code {
+    font-family: var(--font-mono); font-size: 0.86em; color: #cbd5ea;
+    background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 5px; padding: 1px 5px;
+  }
+  .tag {
+    display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.04em;
+    color: var(--ink); border: 1px solid rgba(139, 92, 246, 0.42);
+    background: rgba(139, 92, 246, 0.12); vertical-align: middle;
+  }
+
+  /* ---- Workspace overview grid ---- */
+  .workspace-grid { list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  a.workspace {
+    display: flex; flex-direction: column; height: 100%; min-height: 206px; padding: 22px;
+    border: 1px solid var(--line); border-radius: 16px; background: var(--card);
+    text-decoration: none; color: inherit; position: relative; isolation: isolate;
+    transition: border-color 0.2s var(--ease), transform 0.2s var(--ease), background 0.25s var(--ease);
+  }
+  a.workspace::before {
+    content: ""; position: absolute; top: 0; left: 14%; right: 14%; height: 1px;
+    background: var(--grad); opacity: 0; transition: opacity 0.25s var(--ease);
+  }
+  a.workspace:hover, a.workspace:focus-visible {
+    transform: translateY(-2px); border-color: rgba(139, 92, 246, 0.34);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.022));
+  }
+  a.workspace:hover::before, a.workspace:focus-visible::before { opacity: 0.85; }
+  .ws-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  .ws-head .ico { margin-bottom: 0; width: 34px; height: 34px; border-radius: 10px; }
+  .ws-idx { font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.08em; color: var(--faint); }
+  a.workspace h3 {
+    font-family: var(--font-display); font-size: 1.08rem; font-weight: 600;
+    display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;
+  }
+  a.workspace p { font-size: 0.875rem; line-height: 1.58; color: var(--muted); flex: 1; }
+  .ws-foot {
+    display: flex; align-items: center; gap: 6px; margin-top: 16px;
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--faint);
+  }
+  a.workspace:hover .ws-foot { color: var(--cyan); }
+  .ws-foot svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  a.workspace--cta {
+    border-color: rgba(139, 92, 246, 0.36);
+    background: linear-gradient(155deg, rgba(91, 200, 245, 0.10), rgba(139, 92, 246, 0.13) 60%, rgba(180, 75, 240, 0.08));
+  }
+
+  /* ---- "New in 10.1" band ---- */
+  .new-band {
+    display: flex; align-items: center; gap: 12px 18px; flex-wrap: wrap;
+    margin-bottom: 16px; padding: 14px 18px;
+    border: 1px solid rgba(139, 92, 246, 0.26); border-radius: 14px;
+    background: linear-gradient(90deg, rgba(91, 200, 245, 0.06), rgba(139, 92, 246, 0.085) 55%, rgba(180, 75, 240, 0.05));
+  }
+  .new-tag {
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--ink); padding: 5px 10px; border-radius: 8px;
+    background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.14); white-space: nowrap;
+  }
+  .new-list { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 8px; }
+  .new-list li {
+    font-size: 0.82rem; color: var(--muted); padding: 3px 10px;
+    border: 1px solid var(--line); border-radius: 999px; background: rgba(5, 6, 10, 0.35); white-space: nowrap;
+  }
+
+  /* ---- Toolbox (the agent's 100 tools) ---- */
+  .toolbox {
+    margin-top: 14px; border: 1px solid var(--line); border-radius: 16px;
+    background: rgba(255, 255, 255, 0.022); overflow: hidden;
+  }
+  details.tools > summary {
+    list-style: none; cursor: pointer; display: flex; align-items: center; gap: 14px;
+    padding: 18px 22px; font-family: var(--font-display); font-size: 1rem; font-weight: 600;
+    color: var(--ink);
+  }
+  details.tools > summary::-webkit-details-marker { display: none; }
+  details.tools > summary:hover { background: rgba(255, 255, 255, 0.025); }
+  .tools-arrow {
+    width: 16px; height: 16px; flex-shrink: 0; fill: none; stroke: var(--faint);
+    stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+    transition: transform 0.2s var(--ease);
+  }
+  details.tools[open] .tools-arrow { transform: rotate(90deg); }
+  .tools-sub { margin-left: auto; font-family: var(--font-body); font-weight: 400; font-size: 0.84rem; color: var(--faint); text-align: right; }
+  .tools-body { padding: 0 22px 24px; border-top: 1px solid var(--line); }
+  .tool-filter { display: flex; align-items: center; gap: 12px; margin: 18px 0 4px; flex-wrap: wrap; }
+  .tool-search {
+    flex: 1; min-width: 200px; appearance: none;
+    background: rgba(5, 6, 10, 0.6); border: 1px solid var(--line-2); border-radius: 10px;
+    color: var(--ink); font-family: var(--font-body); font-size: 0.92rem; padding: 10px 14px;
+  }
+  .tool-search::placeholder { color: var(--faint); }
+  .tool-count { font-family: var(--font-mono); font-size: 0.78rem; color: var(--faint); white-space: nowrap; }
+  .tool-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 32px; margin-top: 16px; }
+  .tool-group h4 {
+    font-family: var(--font-mono); font-size: 0.75rem; font-weight: 500; letter-spacing: 0.12em;
+    text-transform: uppercase; color: var(--faint); margin-bottom: 10px;
+  }
+  .tool-group h4 span { color: var(--faint); margin-left: 6px; }
+  .tool-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+  .tool-chips li[hidden], .tool-group[hidden], .tool-empty[hidden] { display: none; }
+  .tool-chips code {
+    font-family: var(--font-mono); font-size: 0.78rem; color: #b9c3d6;
+    background: rgba(255, 255, 255, 0.035); border: 1px solid rgba(255, 255, 255, 0.06);
+    padding: 3px 8px; border-radius: 6px; white-space: nowrap;
+  }
+  .tool-empty { margin-top: 16px; font-size: 0.92rem; color: var(--muted); }
+
+  /* ---- Complete feature index ---- */
+  /* Balanced columns: the groups differ in length, so let the browser even
+     them out instead of stretching every card to the tallest in its row. */
+  .index-grid { columns: 3; column-gap: 14px; }
+  .index-col, .index-note {
+    display: inline-block; width: 100%; vertical-align: top;
+    break-inside: avoid; -webkit-column-break-inside: avoid;
+    margin: 0 0 14px;
+  }
+  .index-col {
+    padding: 22px; border: 1px solid var(--line); border-radius: 16px; background: var(--card);
+  }
+  .index-col h3 {
+    font-family: var(--font-display); font-size: 1rem; font-weight: 600;
+    display: flex; align-items: center; gap: 10px; margin-bottom: 14px;
+  }
+  .index-col h3 .ico { width: 30px; height: 30px; border-radius: 9px; margin: 0; }
+  .index-col h3 .ico svg { width: 17px; height: 17px; }
+  .index-col ul { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+  .index-col li {
+    position: relative; padding-left: 16px; font-size: 0.875rem; line-height: 1.5; color: var(--muted);
+  }
+  .index-col li::before {
+    content: ""; position: absolute; left: 2px; top: 0.55em; width: 5px; height: 5px;
+    border-radius: 50%; background: rgba(91, 200, 245, 0.72);
+  }
+  .index-col li b { color: var(--ink); font-weight: 600; }
+  .index-col li code {
+    font-family: var(--font-mono); font-size: 0.92em; color: #cbd5ea;
+  }
+  .index-note {
+    padding: 22px; border: 1px solid rgba(139, 92, 246, 0.28); border-radius: 16px;
+    background: linear-gradient(155deg, rgba(91, 200, 245, 0.08), rgba(139, 92, 246, 0.11) 60%, rgba(180, 75, 240, 0.06));
+  }
+  .index-note p { margin-bottom: 14px; }
+  .index-note p { font-size: 0.9rem; line-height: 1.6; color: var(--muted); }
+  .index-note a {
+    display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-mono);
+    font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink);
+    text-decoration: none; border-bottom: 1px solid rgba(139, 92, 246, 0.55);
+    padding: 6px 2px; margin: -6px 0; align-self: flex-start;
+  }
+  .index-note a:hover, .index-note a:focus-visible { color: var(--cyan); border-color: var(--cyan); }
+  .index-note a svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ---- Spec sheet (under the hood) ---- */
+  .spec { border-top: 1px solid var(--line); }
+  .spec-row {
+    display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 24px;
+    padding: 18px 0; border-bottom: 1px solid var(--line);
+  }
+  .spec-row dt {
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.12em;
+    text-transform: uppercase; color: var(--faint); padding-top: 3px;
+  }
+  .spec-row dd { font-size: 0.95rem; line-height: 1.62; color: var(--muted); max-width: 80ch; }
+  .spec-row dd b { color: var(--ink); font-weight: 600; }
+
+  /* ---- Android companion ---- */
+  .android-panel {
+    display: grid; grid-template-columns: 1.05fr 0.95fr; gap: clamp(24px, 4vw, 48px);
+    padding: clamp(22px, 3vw, 36px); border: 1px solid var(--line); border-radius: 18px;
     background: var(--card);
-    overflow: hidden;
-    transition: transform 0.22s ease, border-color 0.25s ease, background 0.25s ease;
   }
-  .tile::before {
-    content: "";
-    position: absolute;
-    top: 0; left: 10%; right: 10%;
-    height: 1px;
-    background: var(--grad);
-    opacity: 0;
-    transition: opacity 0.3s ease;
+  .android-panel h2 {
+    font-family: var(--font-display); font-weight: 600;
+    font-size: clamp(1.55rem, 2.5vw, 2.1rem); line-height: 1.12; letter-spacing: -0.02em;
   }
-  .tile:hover, .tile:focus-within {
-    transform: translateY(-3px);
-    border-color: rgba(139, 92, 246, 0.35);
-    background: rgba(255, 255, 255, 0.04);
+  .android-panel .lede { margin-top: 14px; }
+  .fact-list { list-style: none; display: flex; flex-direction: column; gap: 12px; align-self: center; }
+  .fact-list li {
+    display: flex; gap: 12px; align-items: flex-start;
+    font-size: 0.925rem; line-height: 1.55; color: var(--muted);
   }
-  .tile:hover::before, .tile:focus-within::before { opacity: 0.9; }
-  .tile .icon {
-    width: 40px; height: 40px;
-    display: flex; align-items: center; justify-content: center;
-    border-radius: 11px;
-    border: 1px solid rgba(139, 92, 246, 0.40);
-    background: linear-gradient(135deg, rgba(91, 200, 245, 0.13), rgba(139, 92, 246, 0.17));
-    margin-bottom: 14px;
+  .fact-list li .tick {
+    flex-shrink: 0; width: 20px; height: 20px; margin-top: 2px; border-radius: 50%;
+    display: grid; place-items: center; color: var(--cyan);
+    border: 1px solid rgba(91, 200, 245, 0.32); background: rgba(91, 200, 245, 0.08);
   }
-  .tile h3 {
-    font-family: var(--font-display);
-    font-size: 0.95rem;
-    font-weight: 600;
-    letter-spacing: 0.01em;
-    margin-bottom: 6px;
-  }
-  .tile p { font-size: 0.875rem; line-height: 1.55; color: var(--faint); }
+  .fact-list li .tick svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .fact-list li b { color: var(--ink); font-weight: 600; }
 
-  /* ---- Install tabs ---- */
-  .tabs {
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 18px;
-    background: var(--card);
-    overflow: hidden;
+  /* ---- Install ---- */
+  .note {
+    display: flex; gap: 12px; align-items: flex-start;
+    padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px;
+    background: rgba(255, 255, 255, 0.022);
+    font-size: 0.9rem; line-height: 1.6; color: var(--muted); margin-bottom: 16px;
   }
-  .tablist {
-    display: flex;
-    border-bottom: 1px solid var(--line);
-  }
+  .note svg { flex-shrink: 0; margin-top: 3px; width: 16px; height: 16px; fill: none; stroke: var(--cyan); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .note b { color: var(--ink); font-weight: 600; }
+  .tabs { border: 1px solid rgba(255, 255, 255, 0.11); border-radius: 18px; background: var(--card); overflow: hidden; }
+  .tablist { display: flex; border-bottom: 1px solid var(--line); }
   .tab {
-    flex: 1;
-    appearance: none; background: none; border: none;
-    padding: 15px 10px 13px;
-    font-family: var(--font-display);
-    font-size: 0.92rem; font-weight: 600; letter-spacing: 0.03em;
-    color: var(--faint);
-    cursor: pointer;
-    position: relative;
-    transition: color 0.2s ease, background 0.2s ease;
+    flex: 1; appearance: none; background: none; border: none; padding: 15px 10px 13px;
+    font-family: var(--font-display); font-size: 0.95rem; font-weight: 600; letter-spacing: 0.02em;
+    color: var(--faint); cursor: pointer; position: relative;
+    transition: color 0.18s var(--ease), background 0.18s var(--ease);
   }
   .tab + .tab { border-left: 1px solid var(--line); }
   .tab:hover { color: var(--ink); background: rgba(255, 255, 255, 0.02); }
   .tab[aria-selected="true"] { color: var(--ink); }
   .tab[aria-selected="true"]::after {
-    content: "";
-    position: absolute; left: 14%; right: 14%; bottom: -1px;
-    height: 2px;
-    background: var(--grad);
-    border-radius: 2px;
+    content: ""; position: absolute; left: 14%; right: 14%; bottom: -1px; height: 2px;
+    background: var(--grad); border-radius: 2px;
   }
-  .tab small { display: block; font-family: var(--font-body); font-weight: 500; font-size: 0.68rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ghost); margin-top: 2px; }
+  .tab small { display: block; font-family: var(--font-body); font-weight: 500; font-size: 0.75rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); margin-top: 3px; }
   .tabpanel { padding: 28px 30px 26px; }
   .tabpanel[hidden] { display: none; }
-  .panel-head {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 20px; flex-wrap: wrap;
-    margin-bottom: 20px;
-  }
-  .panel-title { font-family: var(--font-display); font-size: 1.05rem; font-weight: 600; }
-  .panel-sub { font-size: 0.8rem; color: var(--faint); margin-top: 3px; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; margin-bottom: 20px; }
+  .panel-title { font-family: var(--font-display); font-size: 1.1rem; font-weight: 600; }
+  .panel-sub { font-size: 0.875rem; color: var(--faint); margin-top: 4px; }
   ol.steps { list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: 12px; margin-bottom: 20px; }
   ol.steps li {
-    counter-increment: step;
-    position: relative;
-    padding-left: 44px;
-    font-size: 0.88rem;
-    line-height: 1.6;
-    color: var(--faint);
+    counter-increment: step; position: relative; padding-left: 44px;
+    font-size: 0.92rem; line-height: 1.6; color: var(--muted);
   }
   ol.steps li::before {
-    content: counter(step);
-    position: absolute; left: 0; top: 1px;
-    width: 28px; height: 28px;
-    display: flex; align-items: center; justify-content: center;
-    border-radius: 50%;
-    border: 1px solid rgba(139, 92, 246, 0.45);
+    content: counter(step); position: absolute; left: 0; top: 1px;
+    width: 28px; height: 28px; display: flex; align-items: center; justify-content: center;
+    border-radius: 50%; border: 1px solid rgba(139, 92, 246, 0.45);
     background: linear-gradient(135deg, rgba(91, 200, 245, 0.10), rgba(139, 92, 246, 0.14));
-    font-family: var(--font-display);
-    font-size: 0.8rem; font-weight: 600;
-    color: var(--muted);
+    font-family: var(--font-display); font-size: 0.8rem; font-weight: 600; color: var(--muted);
   }
-  ol.steps b, .note b { color: var(--muted); font-weight: 600; }
-  .note {
-    display: flex; gap: 12px; align-items: flex-start;
-    padding: 13px 16px;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 12px;
-    background: rgba(255, 255, 255, 0.02);
-    font-size: 0.8rem; line-height: 1.55; color: var(--faint);
-    margin-bottom: 16px;
-  }
-  .note svg { flex-shrink: 0; margin-top: 2px; }
-  .checksum { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .checksum .lbl { font-size: 0.72rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ghost); }
-  .checksum code {
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
-    color: var(--faint);
-    word-break: break-all;
-    flex: 1;
-    min-width: 200px;
-    line-height: 1.7;
-  }
-  .checksum .copy {
-    appearance: none;
-    border: 1px solid var(--line);
-    background: rgba(255, 255, 255, 0.03);
-    color: var(--muted);
-    border-radius: 999px;
-    padding: 5px 14px;
-    font-size: 0.74rem;
-    font-family: var(--font-display);
-    letter-spacing: 0.05em;
-    cursor: pointer;
-    transition: color 0.2s, border-color 0.2s;
-  }
-  .checksum .copy:hover, .checksum .copy:focus-visible { color: var(--ink); border-color: rgba(255, 255, 255, 0.3); }
-
-  /* Collapsible checksum — visible only when a visitor wants to verify. */
+  ol.steps b { color: var(--ink); font-weight: 600; }
   details.verify summary {
-    list-style: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 7px 0;
-    font-size: 0.72rem;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--ghost);
-    cursor: pointer;
-    transition: color 0.2s;
+    list-style: none; display: inline-flex; align-items: center; gap: 6px; padding: 7px 0;
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--faint); cursor: pointer; transition: color 0.15s var(--ease);
   }
   details.verify summary::-webkit-details-marker { display: none; }
-  details.verify summary::before { content: "\25B8"; font-size: 0.68rem; transition: transform 0.2s ease; }
+  details.verify summary::before { content: "\25B8"; font-size: 0.72rem; transition: transform 0.2s var(--ease); }
   details.verify[open] summary::before { transform: rotate(90deg); }
   details.verify summary:hover, details.verify summary:focus-visible { color: var(--ink); }
   details.verify .checksum { margin-top: 10px; }
-
-  /* ---- Trust pillars ---- */
-  .pillars {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 14px;
+  .checksum { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .checksum .lbl { font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
+  .checksum code {
+    font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); word-break: break-all;
+    flex: 1; min-width: 200px; line-height: 1.7;
   }
+  .checksum .copy {
+    appearance: none; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.03);
+    color: var(--muted); border-radius: 999px; padding: 5px 14px; font-size: 0.78rem;
+    font-family: var(--font-display); letter-spacing: 0.04em; cursor: pointer;
+    transition: color 0.15s var(--ease), border-color 0.15s var(--ease);
+  }
+  .checksum .copy:hover, .checksum .copy:focus-visible { color: var(--ink); border-color: var(--line-2); }
+
+  /* ---- Privacy pillars ---- */
+  .pillars { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
   .pillar {
-    display: flex;
-    gap: 16px;
-    align-items: flex-start;
-    padding: 22px;
-    border: 1px solid var(--line);
-    border-radius: 16px;
-    background: var(--card);
+    display: flex; flex-direction: column; gap: 14px; padding: 22px;
+    border: 1px solid var(--line); border-radius: 16px; background: var(--card);
   }
   .pillar .mark {
-    width: 38px; height: 38px; flex-shrink: 0;
-    display: flex; align-items: center; justify-content: center;
-    border-radius: 50%;
-    border: 1px solid rgba(91, 200, 245, 0.30);
-    background: rgba(91, 200, 245, 0.07);
+    width: 36px; height: 36px; flex-shrink: 0; display: grid; place-items: center;
+    border-radius: 50%; border: 1px solid rgba(91, 200, 245, 0.30); background: rgba(91, 200, 245, 0.07);
+    color: var(--cyan);
   }
-  .pillar h3 {
-    font-family: var(--font-display);
-    font-size: 0.92rem;
-    font-weight: 600;
-    margin-bottom: 5px;
+  .pillar .mark svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .pillar h3 { font-family: var(--font-display); font-size: 0.98rem; font-weight: 600; margin-bottom: 6px; }
+  .pillar p { font-size: 0.875rem; line-height: 1.6; color: var(--muted); }
+  .pillar p a { color: var(--cyan); text-underline-offset: 3px; }
+
+  /* ---- Closing mark ---- */
+  section.closing { display: flex; justify-content: center; padding: clamp(72px, 9vw, 112px) 0 0; }
+  .banner-glow { position: relative; display: block; width: min(230px, 60%); margin: 0 auto; }
+  .banner-glow::before {
+    content: ""; position: absolute; inset: -14%;
+    background: radial-gradient(58% 58% at 40% 50%, rgba(79, 125, 249, 0.22), transparent 70%),
+                radial-gradient(52% 56% at 68% 46%, rgba(139, 92, 246, 0.18), transparent 70%);
+    filter: blur(22px);
   }
-  .pillar p { font-size: 0.82rem; line-height: 1.55; color: var(--faint); }
+  img.banner { position: relative; width: 100%; height: auto; display: block; margin: 0 auto; }
 
   /* ---- Footer ---- */
   footer.social {
-    margin-top: 84px;
-    padding: 34px 24px 56px;
-    border-top: 1px solid var(--line);
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 22px;
+    margin-top: clamp(56px, 7vw, 84px);
+    padding: 32px 24px 54px; border-top: 1px solid var(--line); width: 100%;
+    display: flex; flex-direction: column; align-items: center; gap: 22px;
   }
+  .kin-row {
+    display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 14px;
+    font-size: 0.82rem; color: var(--faint);
+  }
+  .kin-label { font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); }
+  .kin-sep { width: 3px; height: 3px; border-radius: 50%; background: rgba(238, 244, 255, 0.25); }
+  a.kin-link { color: var(--faint); text-decoration: none; white-space: nowrap; padding: 5px 2px; transition: color 0.15s; }
+  a.kin-link b { font-weight: 600; color: var(--muted); }
+  a.kin-link:hover, a.kin-link:focus-visible,
+  a.kin-link:hover b, a.kin-link:focus-visible b { color: var(--ink); }
   footer.social .icons { display: flex; justify-content: center; gap: 14px; }
   footer.social a.icon {
-    display: block;
-    width: 44px; height: 44px;
-    border-radius: 12px;
-    overflow: hidden;
-    border: 1px solid var(--line);
-    background: rgba(255, 255, 255, 0.02);
-    transition: transform 0.22s ease, border-color 0.25s ease;
+    display: block; width: 44px; height: 44px; border-radius: 12px; overflow: hidden;
+    border: 1px solid var(--line); background: rgba(255, 255, 255, 0.02);
+    transition: transform 0.18s var(--ease), border-color 0.2s var(--ease);
   }
-  footer.social a.icon:hover,
-  footer.social a.icon:focus-visible {
-    transform: translateY(-3px);
-    border-color: rgba(255, 255, 255, 0.4);
-  }
+  footer.social a.icon:hover, footer.social a.icon:focus-visible { transform: translateY(-2px); border-color: var(--line-2); }
   footer.social img { width: 100%; height: 100%; display: block; }
-  footer.social .fineprint {
-    font-size: 0.75rem;
-    letter-spacing: 0.08em;
-    color: var(--ghost);
-    text-align: center;
-  }
-  /* "Listed on Worth a Tap" badge (228x56) - too wide for the 44px icon
-     tiles, so it sits in its own row under them. The image is a local copy
-     of worthatap.com's badge: the page loads nothing from third parties. */
-  footer.social a.listed {
-    display: block;
-    width: 228px;
-    max-width: 100%;
-    transition: transform 0.22s ease;
-  }
-  footer.social a.listed:hover,
-  footer.social a.listed:focus-visible { transform: translateY(-3px); }
+  footer.social a.listed { display: block; width: 228px; max-width: 100%; transition: transform 0.18s var(--ease); }
+  footer.social a.listed:hover, footer.social a.listed:focus-visible { transform: translateY(-2px); }
   footer.social a.listed img { height: auto; aspect-ratio: 228 / 56; }
+  footer.social .fineprint { font-size: 0.82rem; letter-spacing: 0.03em; color: var(--faint); text-align: center; }
+  footer.social .fineprint a { color: inherit; }
+  footer.social .fineprint a:hover, footer.social .fineprint a:focus-visible { color: var(--ink); }
 
+  /* ---- Responsive ---- */
+  @media (max-width: 1080px) {
+    .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .workspace-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .pillars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .index-grid { columns: 2; }
+    .spec-row { grid-template-columns: 150px minmax(0, 1fr); gap: 18px; }
+  }
   @media (max-width: 960px) {
-    .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .pillars { grid-template-columns: minmax(0, 1fr); }
-    .agent-grid { grid-template-columns: minmax(0, 1fr); gap: 34px; }
+    .nav-links li.hide-mobile { display: none; }
+    .android-panel { grid-template-columns: minmax(0, 1fr); }
+    .fact-list { align-self: start; }
+  }
+  @media (max-width: 760px) {
+    .nav-links li.nav-optional { display: none; }
+    .nav-links { gap: 0; }
+    a.navlink { padding: 8px 8px; }
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .stat { padding: 18px 16px 16px; border-left: 1px solid var(--line); }
+    .stat:nth-child(odd) { border-left: 0; padding-left: 0; }
+    .stat:nth-child(n+3) { border-top: 1px solid var(--line); }
+    .stat:last-child { grid-column: 1 / -1; }
+    .section-head { grid-template-columns: minmax(0, 1fr); }
+    .section-index { padding-top: 0; margin-bottom: 8px; }
+    .tool-groups { grid-template-columns: minmax(0, 1fr); }
+    .spec-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .panel-head { flex-direction: column; align-items: flex-start; }
   }
-  @media (max-width: 640px) {
-    nav.top ul li.hide-mobile { display: none; }
-    /* "Download for Windows" is too wide next to the brand at 390px —
-       collapse to an icon-only pill (aria-label keeps it accessible). */
+  @media (max-width: 660px) {
+    /* the top bar is not sticky on phones: more room for the page, and its
+       controls (language, Download) stay one short scroll away at the top. */
+    .topbar { position: static; }
+    .nav-links { display: none; }
+    .eyebrow .sep { display: none; }
     .btn-nav .os-label { display: none; }
     .btn-nav { padding: 9px 13px; }
-    .bento { grid-template-columns: minmax(0, 1fr); }
+    .cards, .cards--2, .workspace-grid, .pillars { grid-template-columns: minmax(0, 1fr); }
+    .index-grid { columns: 1; }
     .tabpanel { padding: 22px 18px; }
-    /* Touch: interactive controls get ≥44px targets and press feedback. */
-    .btn-nav, .tab, .checksum .copy, details.lang > summary, button.prompt { min-height: 44px; }
+    .btn-nav, .tab, .checksum .copy, details.lang > summary, button.prompt, a.navlink { min-height: 44px; }
     a.btn:active, button.btn:active, .tab:active, .checksum .copy:active, button.prompt:active { transform: translateY(1px) scale(0.99); }
-    .tab { font-size: 0.82rem; padding: 12px 6px 11px; }
+    .tab { font-size: 0.86rem; padding: 12px 6px 11px; }
     .cta-row .btn { width: 100%; }
-    .btn-xl { padding: 16px 24px; }
+    .btn-xl { padding: 15px 22px; }
+    .tools-sub { display: none; }
+    .android-panel { padding: 20px 18px; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -793,60 +765,101 @@
   <a class="skip" href="#main">Skip to content</a>
   <div class="ambient" aria-hidden="true"></div>
   <div class="grid-overlay" aria-hidden="true"></div>
+  <div class="scroll-progress" id="scrollProgress" aria-hidden="true"></div>
+
+  <!-- SVG icon sprite (line icons, 24×24, drawn for this page). -->
+  <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9l5.5 3-5.5 3z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8z"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 5 12L17 12h4"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3M8 21h8"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v5c0 5-3.4 8.4-8 10-4.6-1.6-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5h16l-6 8v6l-4-2v-4z"/></symbol>
+    <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M16 3h5v5"/><path d="M4 20L20 4"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></symbol>
+    <symbol id="i-cast" viewBox="0 0 24 24"><path d="M3 8V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M3 13a4 4 0 0 1 4 4"/><path d="M3 9a8 8 0 0 1 8 8"/><path d="M3.5 19h.01"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
+    <symbol id="i-pip" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="6" height="4" rx="1"/></symbol>
+    <symbol id="i-magnet" viewBox="0 0 24 24"><path d="M6 3v8a6 6 0 0 0 12 0V3h-4v8a2 2 0 0 1-4 0V3z"/><path d="M6 7h4M14 7h4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></symbol>
+    <symbol id="i-rss" viewBox="0 0 24 24"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><path d="M5.5 19h.01"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M10 8l5 2.5-5 2.5z"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4.5 17a8.5 8.5 0 1 1 15 0"/><path d="M12 13l4-4"/><path d="M10 19h4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.5 4L20 15"/><path d="M20 20v-5h-5"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9"/><path d="M17 6l3 3M14 9l2 2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-8 8"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  </svg>
 
   <div class="topbar">
-    <div class="page">
+    <div class="shell">
       <nav class="top" aria-label="Main">
         <a class="brand" href="/deepflux/">
-          <img src="DeepFlux.webp" alt="DeepFlux logo">
+          <img src="DeepFlux.webp" width="28" height="28" alt="">
           <span>DeepFlux</span>
         </a>
-        <ul>
-          <li class="hide-mobile"><a class="navlink" href="#capabilities">Capabilities</a></li>
-          <li class="hide-mobile"><a class="navlink" href="#install">Install</a></li>
+        <ul class="nav-links">
+          <li><a class="navlink" href="#capabilities">Capabilities</a></li>
+          <li><a class="navlink" href="#play">Play 10.1</a></li>
+          <li class="nav-extra"><a class="navlink" href="#agent">Agent</a></li>
+          <li class="hide-mobile"><a class="navlink" href="#download">Download</a></li>
+          <li class="hide-mobile"><a class="navlink" href="#under-the-hood">Under the hood</a></li>
+          <li><a class="navlink" href="#install">Install</a></li>
           <li class="hide-mobile"><a class="navlink" href="#trust">Privacy</a></li>
           <li class="hide-mobile"><a class="navlink" href="https://github.com/ex4n1m0/DeepFlux" target="_blank" rel="noopener">GitHub</a></li>
-          <li>
-            <details class="lang">
-              <summary class="pill" aria-haspopup="menu" aria-label="Change language">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-                EN
-              </summary>
-              <div class="lang-menu">
-                <a href="." aria-current="true" lang="en">English <span class="check" aria-hidden="true">✓</span></a>
-                <a href="zh/" lang="zh-CN">简体中文</a>
-              </div>
-            </details>
-          </li>
-          <li>
-            <a class="btn btn-primary btn-nav" aria-label="Download DeepFlux" href="/api/download?f=DeepFlux10.1Setup.exe" download>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span class="os-label">Download</span>
-            </a>
-          </li>
         </ul>
+        <div class="nav-right">
+          <details class="lang">
+            <summary class="pill" aria-haspopup="menu" aria-label="Change language">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+              EN
+            </summary>
+            <div class="lang-menu">
+              <a href="." aria-current="true" lang="en">English <span class="check" aria-hidden="true">&#10003;</span></a>
+              <a href="zh/" lang="zh-CN">简体中文</a>
+            </div>
+          </details>
+          <a class="btn btn-primary btn-nav" aria-label="Download DeepFlux for Windows" href="/api/download?f=DeepFlux10.1Setup.exe" download>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span class="os-label">Download</span>
+          </a>
+        </div>
       </nav>
     </div>
   </div>
 
-  <main id="main" class="page" tabindex="-1">
+  <main id="main" class="shell" tabindex="-1">
     <header class="hero">
-      <div class="eyebrow"><span class="spark" aria-hidden="true"></span> AI agent &middot; built in</div>
+      <p class="eyebrow">
+        <span class="spark" aria-hidden="true"></span> AI agent &middot; built in
+        <span class="sep" aria-hidden="true"></span>
+        <a class="eyebrow-link" href="#play">New in 10.1 &middot; the Play upgrade</a>
+      </p>
       <div class="hero-banner">
         <img src="DeepFluxNov2026.webp" width="2057" height="764"
              fetchpriority="high" decoding="async" alt="DeepFlux wordmark">
       </div>
       <h1>Super Intelligent Media Tool</h1>
-      <div class="hero-copy">
-        <p>All your downloads, media and files in one app &mdash; driven by an AI agent you just talk to.</p>
-        <p class="v-note">Now using a private, uncensored model from <a class="v-link" href="https://venice.ai/" target="_blank" rel="noopener">Venice AI</a>.</p>
-      </div>
+      <p class="hero-lead">Torrents, direct downloads, live TV, your media library, a full web browser and your files &mdash; one window, with an agent that runs every part of it.</p>
+      <p class="hero-note">Default brain: an uncensored DeepSeek model via <a href="https://venice.ai/" target="_blank" rel="noopener">Venice AI</a> &mdash; or bring your own key, your own provider, or a model on your own GPU.</p>
     </header>
 
     <section class="cta" aria-label="Get DeepFlux">
       <div class="cta-row">
-        <!-- /api/download counts the click (Upstash counter) then 302s to the
-             static file; it redirects uncounted when the counter isn't set up. -->
+        <!-- /api/download counts the click, then 302s to the file; since
+             2026-12-27 the file itself is served by the edge (dl.deepflux.space). -->
         <a class="btn btn-primary btn-xl" id="dl-primary" href="/api/download?f=DeepFlux10.1Setup.exe" download aria-label="Download DeepFlux for Windows">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           <span class="os-label">Download for Windows</span>
@@ -856,116 +869,702 @@
           <span class="os-label">Android (APK)</span>
         </a>
       </div>
-      <p class="meta-row">Free &middot; open source &middot; v10.1 &middot; Windows 10/11 &amp; Android<span class="live" id="live" role="status" hidden
-         title="The user count is anonymous — a random id per install, nothing else. Opt out in the app's Download settings."></span></p>
+      <p class="meta-row">Free &middot; open source &middot; v10.1 &middot; Windows 10/11 &amp; Android<span class="live" id="live" role="status" hidden title="The user count is anonymous — a random id per install, nothing else. Opt out in the app's Download settings."></span></p>
       <div class="prompt-row">
         <span class="try-lbl">Try asking it</span>
         <button class="prompt" type="button" data-prompt="Download the latest Ubuntu LTS ISO" title="Click to copy — paste it into the agent">Download the latest Ubuntu LTS ISO</button>
         <button class="prompt" type="button" data-prompt="Get Blender for Windows" title="Click to copy — paste it into the agent">Get Blender for Windows</button>
         <button class="prompt" type="button" data-prompt="Play NASA TV" title="Click to copy — paste it into the agent">Play NASA TV</button>
+        <button class="prompt" type="button" data-prompt="Check which of my IPTV channels are dead and hide them" title="Click to copy — paste it into the agent">Check my IPTV streams</button>
       </div>
     </section>
 
-    <section class="block" id="agent" aria-label="Meet the agent">
-      <div class="section-head">
-        <div class="kicker">The agent</div>
-      </div>
-      <div class="agent-grid">
-        <div>
-          <ul class="agent-points">
-            <li><b>Searches and fetches.</b> Indexers and the web &mdash; then
-            downloads, or streams as it goes.</li>
-            <li><b>Runs the app.</b> Browser, queue, player, files &mdash; by
-            chat or voice.</li>
-            <li><b>Asks first.</b> Installs, deletions and downloads wait for
-            your yes.</li>
-          </ul>
+    <figure class="showcase">
+      <div class="shot">
+        <div class="shot-titlebar" aria-hidden="true">
+          <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          <span class="title">DeepFlux &middot; Download</span>
         </div>
+        <img class="shot-capture" src="shot-download-en.webp" width="1700" height="1000"
+             fetchpriority="high" decoding="async"
+             alt="DeepFlux 10.1 on Windows, Download tab: a BitTorrent list with Ubuntu, Debian and Blender torrents downloading and seeding, above a direct-download list with FFmpeg, Godot and Inkscape jobs, each with progress bars, speeds and ETAs.">
+      </div>
+      <figcaption><span class="cap-tag">Real capture &middot; DeepFlux 10.1</span> The Download tab: a BitTorrent queue and a multi-connection download queue, side by side.</figcaption>
+    </figure>
+
+    <section class="stats" aria-label="DeepFlux in numbers">
+      <div class="stat"><span class="n">100</span><span class="l">tools the agent can call</span></div>
+      <div class="stat"><span class="n">7</span><span class="l">workspaces in one window</span></div>
+      <div class="stat"><span class="n">1,754</span><span class="l">extractors in the bundled yt-dlp</span></div>
+      <div class="stat"><span class="n">16</span><span class="l">tiles in the 4&times;4 multiview</span></div>
+      <div class="stat"><span class="n">0</span><span class="l">accounts required</span></div>
+    </section>
+
+    <section class="chapter" id="capabilities" aria-labelledby="cap-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">00</span>
+        <div>
+          <p class="kicker">The workspaces</p>
+          <h2 id="cap-title">Seven tabs. Each a full tool. One agent above them.</h2>
+          <p class="lede">DeepFlux is built like a small suite that happens to share one window. Every tab does a real job on its own &mdash; and every tab is wired to the agent. Here is the whole map.</p>
+        </div>
+      </header>
+      <ul class="workspace-grid">
+        <li>
+          <a class="workspace" href="#agent">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-spark"/></svg></span><span class="ws-idx">01</span></span>
+            <h3>Agent</h3>
+            <p>The operator. Chat or voice: it searches, fetches, plays, files and configures through 100 built-in tools.</p>
+            <span class="ws-foot">100 tools <svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace" href="#browse">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-globe"/></svg></span><span class="ws-idx">02</span></span>
+            <h3>Browse</h3>
+            <p>Chromium with an ad-blocker, private tabs and a Site Grabber that turns a video site into a download queue.</p>
+            <span class="ws-foot">Chromium inside <svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace" href="#download">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-download"/></svg></span><span class="ws-idx">03</span></span>
+            <h3>Download</h3>
+            <p>libtorrent and a segmented HTTP engine; HLS/DASH capture; Jackett search; RSS auto-download.</p>
+            <span class="ws-foot">Two engines <svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace" href="#play">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-play"/></svg></span><span class="ws-idx">04</span></span>
+            <h3>Play <span class="tag">10.1</span></h3>
+            <p>IPTV, Xtream and local media with EPG, stream checks, hide rules, failover and LAN sharing.</p>
+            <span class="ws-foot">The 10.1 upgrade <svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace" href="#command">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-folder"/></svg></span><span class="ws-idx">05</span></span>
+            <h3>Command</h3>
+            <p>A dual-pane, tabbed file manager with recursive folder sizes, batch rename and agent tools.</p>
+            <span class="ws-foot">Files at speed <svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace" href="#room">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-chat"/></svg></span><span class="ws-idx">06</span></span>
+            <h3>Room</h3>
+            <p>The OnlyHumans community chat, built into the app and already pointed at the DeepFlux room.</p>
+            <span class="ws-foot">Community <svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace" href="#health">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-activity"/></svg></span><span class="ws-idx">07</span></span>
+            <h3>System Health</h3>
+            <p>Live CPU, memory, GPU and disk readings &mdash; sampled only while you are looking at the tab.</p>
+            <span class="ws-foot">Readings <svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace workspace--cta" href="#install">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-download"/></svg></span><span class="ws-idx">&#8734;</span></span>
+            <h3>Get DeepFlux</h3>
+            <p>Free and open source for Windows 10/11 and Android. One installer, per-user, no account.</p>
+            <span class="ws-foot">Download &amp; install <svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+      </ul>
+    </section>
+    <section class="chapter" id="agent" aria-labelledby="agent-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">01</span>
+        <div>
+          <p class="kicker">The agent</p>
+          <h2 id="agent-title">Say what you want. It drives the whole machine.</h2>
+          <p class="lede">The agent is not a chat box bolted to the side. It carries 100 built-in tools that reach every tab, queue and setting &mdash; so one sentence can become a search, a download, a playlist or a tidier folder.</p>
+        </div>
+      </header>
+
+      <figure class="showcase showcase--flush">
         <div class="shot">
           <div class="shot-titlebar" aria-hidden="true">
             <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-            <span class="title">DeepFlux</span>
+            <span class="title">DeepFlux &middot; Agent</span>
           </div>
-          <img class="shot-capture" src="shot-agent-en.webp" width="2550" height="1500"
-               loading="eager" fetchpriority="high" decoding="async"
-               alt="The DeepFlux agent chat: asked to download the latest Ubuntu and Debian installer ISOs, it searches indexers, lists two healthy sources, asks for confirmation, and reports both downloads queued with a live speed.">
+          <img class="shot-capture" src="shot-agent-en.webp" width="1700" height="1000"
+               loading="lazy" decoding="async"
+               alt="The DeepFlux Agent tab: asked to download the latest Ubuntu and Debian installer ISOs, the agent searches indexers, lists two healthy sources, waits for a confirmation, then reports both downloads queued. The Tasks sidebar sits on the left.">
         </div>
+        <figcaption><span class="cap-tag">Real capture &middot; DeepFlux 10.1</span> Search, confirm, queue &mdash; and the Tasks sidebar keeps the conversation.</figcaption>
+      </figure>
+
+      <div class="cards">
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-spark"/></svg></div>
+          <h3>One chat, every subsystem</h3>
+          <p>Torrents, downloads, web search, the browser, IPTV, files, RSS, keys, settings and the shell. The agent picks the right tool, runs it, and tells you what happened in plain words.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-monitor"/></svg></div>
+          <h3>Browser automation, for real</h3>
+          <p>Eighteen browser tools: list and switch tabs, navigate, read the page, take snapshots, click, type, fill forms, select, scroll, wait &mdash; and keep bookmarks.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-shield"/></svg></div>
+          <h3>A gate you own</h3>
+          <p>Sensitive calls &mdash; shell, deletes, settings writes, new torrent sources, RSS changes &mdash; show a preview and wait for a yes. YOLO mode skips the prompts for hands-off runs; it ships on, and only you can flip it, never the agent.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-list"/></svg></div>
+          <h3>Tasks that persist</h3>
+          <p>Every conversation is saved to the Tasks sidebar with its full context. Open a task days later and carry on; rename or delete it. The app still starts on a clean, blank chat.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-mic"/></svg></div>
+          <h3>Memory and voice</h3>
+          <p>Save facts to remember, search, edit or forget them. Press the mic and speak: local faster-whisper turns speech into text offline &mdash; no API key involved.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-cpu"/></svg></div>
+          <h3>Brains, bring your own</h3>
+          <p>Out of the box: Venice AI&rsquo;s uncensored DeepSeek, with a shared key built in. Or choose DeepSeek, OpenRouter, any OpenAI-compatible endpoint, or a model running on your own GPU.</p>
+        </article>
+      </div>
+
+      <div class="toolbox">
+        <details class="tools" open>
+          <summary>
+            <svg class="tools-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+            The whole toolbox &mdash; 100 tools the agent can call
+            <span class="tools-sub">Windows 10.1 &middot; grouped by area &middot; filter below</span>
+          </summary>
+          <div class="tools-body">
+            <div class="tool-filter">
+              <label class="sr-only" for="toolFilter">Filter the agent tools</label>
+              <input class="tool-search" id="toolFilter" type="search" placeholder="Filter the toolbox &mdash; try torrent, iptv or browser" autocomplete="off" spellcheck="false">
+              <span class="tool-count" id="toolCount" role="status">100 tools</span>
+            </div>
+            <div class="tool-groups" id="toolGroups">
+              <section class="tool-group">
+                <h4>Torrents <span>22</span></h4>
+                <ul class="tool-chips">
+                  <li><code>search_indexers</code></li><li><code>add_magnet</code></li><li><code>add_torrent_file</code></li><li><code>list_torrents</code></li><li><code>get_torrent_status</code></li><li><code>pause_torrent</code></li><li><code>resume_torrent</code></li><li><code>remove_torrent</code></li><li><code>set_file_priority</code></li><li><code>set_torrent_rate_limits</code></li><li><code>set_sequential_download</code></li><li><code>add_tracker</code></li><li><code>force_recheck</code></li><li><code>force_reannounce</code></li><li><code>get_swarm_stats</code></li><li><code>diagnose_swarm</code></li><li><code>refresh_tracker_list</code></li><li><code>find_alt_trackers</code></li><li><code>find_alt_release</code></li><li><code>analyze_organization</code></li><li><code>propose_rename_and_category</code></li><li><code>apply_organization_plan</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>Downloads <span>8</span></h4>
+                <ul class="tool-chips">
+                  <li><code>add_download</code></li><li><code>download_video</code></li><li><code>list_downloads</code></li><li><code>pause_download</code></li><li><code>resume_download</code></li><li><code>retry_download</code></li><li><code>cancel_download</code></li><li><code>remove_download</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>Browser <span>18</span></h4>
+                <ul class="tool-chips">
+                  <li><code>browser_list_tabs</code></li><li><code>browser_switch_tab</code></li><li><code>browser_close_tab</code></li><li><code>browser_navigate</code></li><li><code>browser_go</code></li><li><code>browser_get_content</code></li><li><code>browser_snapshot</code></li><li><code>browser_wait</code></li><li><code>browser_click</code></li><li><code>browser_click_ref</code></li><li><code>browser_type_ref</code></li><li><code>browser_select_ref</code></li><li><code>browser_check_ref</code></li><li><code>browser_fill</code></li><li><code>browser_scroll</code></li><li><code>browser_add_bookmark</code></li><li><code>browser_remove_bookmark</code></li><li><code>browser_list_bookmarks</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>IPTV <span>17</span></h4>
+                <ul class="tool-chips">
+                  <li><code>iptv_list</code></li><li><code>iptv_search</code></li><li><code>iptv_epg</code></li><li><code>iptv_now_playing</code></li><li><code>iptv_play</code></li><li><code>iptv_pause</code></li><li><code>iptv_stop</code></li><li><code>iptv_set_volume</code></li><li><code>iptv_list_sources</code></li><li><code>iptv_add_source</code></li><li><code>iptv_update_source</code></li><li><code>iptv_remove_source</code></li><li><code>iptv_check_streams</code></li><li><code>iptv_epg_match</code></li><li><code>iptv_set_epg_match</code></li><li><code>iptv_find_subtitles</code></li><li><code>iptv_load_subtitle</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>Files &amp; Commander <span>10</span></h4>
+                <ul class="tool-chips">
+                  <li><code>commander_state</code></li><li><code>commander_navigate</code></li><li><code>commander_select</code></li><li><code>commander_transfer</code></li><li><code>list_directory</code></li><li><code>create_folder</code></li><li><code>copy_path</code></li><li><code>move_path</code></li><li><code>rename_path</code></li><li><code>delete_path</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>RSS <span>6</span></h4>
+                <ul class="tool-chips">
+                  <li><code>list_rss_feeds</code></li><li><code>get_rss_feed_items</code></li><li><code>download_from_feed</code></li><li><code>add_rss_feed</code></li><li><code>update_rss_feed</code></li><li><code>remove_rss_feed</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>Memory <span>5</span></h4>
+                <ul class="tool-chips">
+                  <li><code>save_memory</code></li><li><code>search_memory</code></li><li><code>list_memories</code></li><li><code>edit_memory</code></li><li><code>forget_memory</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>Web <span>4</span></h4>
+                <ul class="tool-chips">
+                  <li><code>web_search</code></li><li><code>web_fetch</code></li><li><code>scan_video_page</code></li><li><code>list_page_videos</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>Settings &amp; keys <span>7</span></h4>
+                <ul class="tool-chips">
+                  <li><code>list_settings</code></li><li><code>set_settings</code></li><li><code>list_api_keys</code></li><li><code>set_api_key</code></li><li><code>list_torrent_sources</code></li><li><code>add_torrent_source</code></li><li><code>remove_torrent_source</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>System <span>3</span></h4>
+                <ul class="tool-chips">
+                  <li><code>agent_diagnostics</code></li><li><code>system_health</code></li><li><code>run_shell</code></li>
+                </ul>
+              </section>
+            </div>
+            <p class="tool-empty" id="toolEmpty" hidden>No tool matches that. Try torrent, iptv, browser, rss or memory.</p>
+          </div>
+        </details>
+      </div>
+    </section>
+    <section class="chapter" id="play" aria-labelledby="play-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">02</span>
+        <div>
+          <p class="kicker">Play &middot; IPTV &amp; media</p>
+          <h2 id="play-title">The guide, the player, and everything that keeps a big line-up alive.</h2>
+          <p class="lede">Give DeepFlux an M3U playlist, an Xtream Codes account or a folder on your disk. It becomes a searchable library with a real programme guide and a player built for HDR &mdash; plus the 10.1 tools that prune it, repair it and share it with the rest of the house.</p>
+        </div>
+      </header>
+
+      <div class="new-band" role="note" aria-label="New in version 10.1">
+        <span class="new-tag">New in 10.1</span>
+        <ul class="new-list">
+          <li>Stream Check</li>
+          <li>Guide matching</li>
+          <li>Hide patterns</li>
+          <li>Alternate feeds</li>
+          <li>Auto-refresh &amp; auto-try</li>
+          <li>Channel-number sort</li>
+          <li>Exports &amp; logos</li>
+          <li>LAN sharing</li>
+        </ul>
+      </div>
+
+      <div class="cards cards--2">
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-activity"/></svg></div>
+          <h3>Stream Check</h3>
+          <p>Sample the live channels and movies you care about and learn what still plays. Fast answers, or a thorough check down to the first HLS/DASH segment. Every entry gets a verdict &mdash; <b>OK</b>, <b>Dead</b>, <b>Connection limit</b>, <b>Server error</b>, <b>Access denied</b> and more. Dead tiles are marked; &ldquo;Hide dead&rdquo; clears them from the grid; the agent can run the same check read-only.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-list"/></svg></div>
+          <h3>Guide matching</h3>
+          <p>Your XMLTV guide meets your channels by channel number and exact name first; prefix and similar-name tiers fire only when they are unambiguous. A wrong match is fixed by hand (<b>Fix guide&hellip;</b>) and overrides any guess. The Guide Mapping page shows how every channel was found &mdash; and lets you filter, search and remap.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-filter"/></svg></div>
+          <h3>Hide patterns, order &amp; search</h3>
+          <p>Per source, patterns for groups and names &mdash; wildcards included, up to 200 rules. It is a view, not a delete: the playlist, cache and exports keep every entry, favourites are never hidden, and the sidebar says how many are hidden. Sort by playlist order, channel number or name; search matches words in any order.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-shuffle"/></svg></div>
+          <h3>Alternate feeds &amp; auto-recovery</h3>
+          <p>A dead stream does not end the evening: DeepFlux looks for the same channel in other sources and switches, or offers <b>Try another feed</b>. A session refusal (401, 403, 407, 458) reloads that source once, at most once a minute. Per source: auto-refresh on a timer (15-minute floor) and auto-try the next source.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-image"/></svg></div>
+          <h3>Exports &amp; channel logos</h3>
+          <p><b>Export Lineup</b> writes an M3U playlist of everything the Play tab lists; <b>Export Favorites</b> writes .strm entries. Both warn you first, because provider addresses (and Xtream logins) travel inside them. Pick a channel&rsquo;s logo by URL when the provider&rsquo;s artwork is missing.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-cast"/></svg></div>
+          <h3>LAN sharing</h3>
+          <p>Share your line-up with the TVs and media players at home: <b>HDHomeRun</b>, <b>Xtream Codes</b> and <b>XMLTV</b> on one port, with SSDP discovery and a login the app generates for you. Off by default. Only what a player cannot fetch by itself is relayed, through opaque links.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-play"/></svg></div>
+          <h3>The player</h3>
+          <p>mpv with gpu-next / libplacebo for <b>HDR10 and Dolby Vision tone mapping</b>, hardware decoding, audio-delay sync and preferred audio and subtitle languages. Online subtitles come from OpenSubtitles and land next to the file. Optional VLC backend, SVP 4 motion interpolation in its own process, and MilkDrop visuals via Butterchurn for audio. Plus regular and pure fullscreen, a compact always-on-top PiP view, and a <b>Stop all streams</b> button for providers that cap connections.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-grid"/></svg></div>
+          <h3>Multiview</h3>
+          <p>Up to <b>16 streams on screen</b> in the 4&times;4 grid &mdash; or 2&times;2, and dual splits side by side or stacked. Every tile is an independent player: any tile may stream, a failing tile shows its own error without taking the rest of the grid down, and a layout change rebuilds the grid cleanly.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-film"/></svg></div>
+          <h3>Library, metadata &amp; recording</h3>
+          <p>M3U, Xtream Codes and local folders become one library of live channels, movies and series. Favourites and recently watched follow the same hide rules. TMDb, TVmaze, OMDb, Fanart.tv and Wikipedia supply posters, artwork and details, with a frame-grab poster fallback; the artwork cache has a size limit and a clear button. The info view opens over the player; series keep an episode list; <b>Start Recording</b> captures the playing stream with FFmpeg stream copy.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-pip"/></svg></div>
+          <h3>Mini player</h3>
+          <p>Launching DeepFlux gives you the light mini player first, with a one-pass logo intro. Morph to the full window whenever you need it, and back again &mdash; downloads and engines keep running while it is out of sight.</p>
+        </article>
+      </div>
+    </section>
+    <section class="chapter" id="download" aria-labelledby="download-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">03</span>
+        <div>
+          <p class="kicker">Download</p>
+          <h2 id="download-title">Two engines, one queue. Anything with an address or a swarm.</h2>
+          <p class="lede">A BitTorrent engine and a multi-connection download manager working side by side &mdash; with discovery above them and an FFmpeg toolbox in the middle.</p>
+        </div>
+      </header>
+      <div class="cards">
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-magnet"/></svg></div>
+          <h3>BitTorrent, the real thing</h3>
+          <p>libtorrent-rasterbar under the hood: magnets and .torrent files, file priorities, per-torrent rate limits, recheck, reannounce and tracker control. Sequential download lets you press <b>Stream</b> and watch the file while it is still arriving.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-download"/></svg></div>
+          <h3>Direct downloads at range speed</h3>
+          <p>Parallel byte-range requests with resume, queue priority, pause, retry, cancel, live speed and ETA. Each job runs its own connections and lands where you pointed it.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-film"/></svg></div>
+          <h3>Streams and video sites</h3>
+          <p>HLS and DASH manifests are captured and remuxed by the bundled FFmpeg. yt-dlp (<b>1,754 extractors</b>) handles YouTube and the rest, capped to the height you choose &mdash; and it updates itself inside the app, no new release needed.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-search"/></svg></div>
+          <h3>Search that finds sources</h3>
+          <p>Torznab / Jackett search across your indexers, with Jackett&rsquo;s indexer list synced automatically. The Windows installer can set up <b>Jackett</b> and <b>FlareSolverr</b> for Cloudflare-protected indexers for you.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-rss"/></svg></div>
+          <h3>RSS with auto-download</h3>
+          <p>Subscribe to feeds, read their items and let new ones queue themselves. Items keep stable GUIDs, and only successful downloads are marked seen.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-shield"/></svg></div>
+          <h3>Watchdog &amp; organisation</h3>
+          <p>A stalled torrent is diagnosed &mdash; trackers, swarm stats, alternative trackers, a better release &mdash; then healed with your confirmation or inside a narrow auto-heal allowlist. Analyze-and-apply plans rename and sort completed files under your save root.</p>
+        </article>
       </div>
     </section>
 
-    <div class="shot">
-      <div class="shot-titlebar" aria-hidden="true">
-        <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-        <span class="title">DeepFlux</span>
-      </div>
-      <img class="shot-capture" src="shot-download-en.webp" width="2550" height="1500"
-           loading="lazy" decoding="async"
-           alt="DeepFlux on Windows, Download page: three active torrents (the Ubuntu and Debian installers downloading, a Blender archive seeding) above the direct-download list with live progress bars and speeds.">
-    </div>
-    <p class="shot-caption">The engine at work &mdash; official Ubuntu and Debian installers plus a Blender archive in one queue.</p>
-
-    <section class="block" id="capabilities" aria-label="What DeepFlux can do">
-      <div class="section-head">
-        <div class="kicker">Capabilities</div>
-      </div>
-      <div class="bento">
-        <article class="tile">
-          <div class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 20l-4-4 4.5-4.5a2.12 2.12 0 0 0-3-3z"/><path d="M5.5 11.5l7 7"/></svg></div>
-          <h3>Torrents</h3>
-          <p>Full BitTorrent engine &mdash; stream while it downloads, control it by chat.</p>
+    <section class="chapter" id="browse" aria-labelledby="browse-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">04</span>
+        <div>
+          <p class="kicker">Browse</p>
+          <h2 id="browse-title">A Chromium that feeds the engine.</h2>
+          <p class="lede">A full browsing tab &mdash; ad-blocker, private tabs, bookmarks, history and DevTools &mdash; wired straight into the download manager and the player.</p>
+        </div>
+      </header>
+      <div class="cards">
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-globe"/></svg></div>
+          <h3>Chromium, wired in</h3>
+          <p>QtWebEngine Chromium with tabs, an address bar, history, bookmarks, private tabs and DevTools. Proper certificate and JavaScript dialogs; camera, microphone and screen capture are refused outright, other permissions ask first and default to no.</p>
         </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M4 19h16"/></svg></div>
-          <h3>Direct downloads</h3>
-          <p>HTTP, HLS/DASH and YouTube &mdash; resumable, segmented parallel speed.</p>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-shield"/></svg></div>
+          <h3>Ad &amp; tracker blocker</h3>
+          <p>On for fresh installs. Per-site exceptions from the toolbar button, and its tooltip reports what was blocked this session.</p>
         </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><polygon points="9 8 16 11 9 14 9 8"/></svg></div>
-          <h3>Player</h3>
-          <p>Dolby Vision, SVP motion, subtitles, MilkDrop visuals.</p>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-monitor"/></svg></div>
+          <h3>Media detection</h3>
+          <p>When a page loads video, DeepFlux notices: send it to the download manager with the tab&rsquo;s cookies, or play it in the built-in mpv player &mdash; which decodes what embedded Chromium cannot.</p>
         </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="13" rx="2"/><polyline points="17 2 12 7 7 2"/></svg></div>
-          <h3>Live TV</h3>
-          <p>IPTV with a full EPG guide &mdash; live channels, movies, series.</p>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-search"/></svg></div>
+          <h3>Site Grabber</h3>
+          <p>Keyword-search any video site. DeepFlux finds the site&rsquo;s search form, reads the result cards and scans each page &mdash; including packed player scripts &mdash; for m3u8, mpd and media URLs. Tick results and queue them in one batch, or let auto-queue do it.</p>
         </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></div>
-          <h3>Browser</h3>
-          <p>Chromium with private tabs and bookmarks.</p>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-link"/></svg></div>
+          <h3>Chrome, connected</h3>
+          <p>A companion extension plus a native-messaging host lets your everyday Chrome hand downloads to DeepFlux. The Windows installer registers the host for you.</p>
         </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 2v5M12 2v5M15 2v5M9 17v5M12 17v5M15 17v5"/></svg></div>
-          <h3>Local AI</h3>
-          <p>Run open-weight models on your own GPU &mdash; uncensored and offline.</p>
-        </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></div>
-          <h3>Community</h3>
-          <p>The Room &mdash; chat with the community from inside the app.</p>
-        </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div>
-          <h3>Feeds &amp; files</h3>
-          <p>RSS auto-downloads and a dual-pane file manager.</p>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-lock"/></svg></div>
+          <h3>Private means private</h3>
+          <p>Private tabs never get the page bridge. javascript:, file: and top-level data: and blob: navigation is blocked; certificate errors ask first and default to reject.</p>
         </article>
       </div>
-      <svg width="0" height="0" aria-hidden="true"><defs>
-        <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="#5bc8f5"/><stop offset="1" stop-color="#b44bf0"/>
-        </linearGradient>
-      </defs></svg>
     </section>
 
-    <section class="block" id="install" aria-label="Install DeepFlux">
-      <div class="section-head">
-        <div class="kicker">Install</div>
+    <section class="chapter" id="ai" aria-labelledby="ai-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">05</span>
+        <div>
+          <p class="kicker">Local AI &amp; voice</p>
+          <h2 id="ai-title">A brain that never has to leave your desk.</h2>
+          <p class="lede">DeepFlux ships the runtime and finds your GPU; you pick the model. Cloud providers are a choice, not a requirement.</p>
+        </div>
+      </header>
+      <div class="cards cards--2">
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-cpu"/></svg></div>
+          <h3>llama.cpp, bundled</h3>
+          <p>CPU and Vulkan runtimes ship with the app. The installer&rsquo;s optional step picks an uncensored GGUF matched to your GPU &mdash; 2 to 9 GB from Hugging Face, resumable &mdash; and the local server starts on demand.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-gauge"/></svg></div>
+          <h3>Your GPU, found</h3>
+          <p>Vulkan first, then DXGI, then nvidia-smi: discrete GPUs rank first and VRAM is read exactly. Context is set per model, and a stuck context can be reset from the AI settings.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-lock"/></svg></div>
+          <h3>Offline by design</h3>
+          <p>A local model needs no key and no network. Switch the local server on or off, add a custom Hugging Face model from the GUI &mdash; the agent simply uses it.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-mic"/></svg></div>
+          <h3>Voice, offline too</h3>
+          <p>The mic button in the agent bar records and transcribes locally with faster-whisper &mdash; from tiny to large-v3, language and device configurable, no API key.</p>
+        </article>
       </div>
+    </section>
+    <section class="chapter" id="around" aria-labelledby="around-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">06</span>
+        <div>
+          <p class="kicker">Around the app</p>
+          <h2 id="around-title">The file manager, the room, the readings, the settings.</h2>
+          <p class="lede">Everything else that turns a set of tools into a place you actually live in.</p>
+        </div>
+      </header>
+      <div class="cards">
+        <article class="card" id="command">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-folder"/></svg></div>
+          <h3>Command &mdash; a file manager the agent can drive</h3>
+          <p>Two panes with folder tabs, recursive folder sizes, keyboard-first selection and incremental search, and <b>batch rename</b> (regex, case, numbering or a pasted list) that rolls back if anything fails. The agent can read the panes, navigate, select and transfer &mdash; transfers wait at the gate.</p>
+        </article>
+        <article class="card" id="room">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-chat"/></svg></div>
+          <h3>Room &mdash; the community is a tab</h3>
+          <p>The Room tab embeds the <b>OnlyHumans</b> community chat &mdash; the same portal as onlyhumans.deepflux.space &mdash; already pointed at the DeepFlux room. One click and you are in.</p>
+        </article>
+        <article class="card" id="health">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-activity"/></svg></div>
+          <h3>System Health &mdash; readings when asked</h3>
+          <p>CPU, memory, pagefile, GPU temperature, fan, power and VRAM, plus disk throughput &mdash; sampled only while the tab is open, never in the background. The agent can pull the same numbers with a tool.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-sliders"/></svg></div>
+          <h3>Settings, your way</h3>
+          <p>English or 简体中文 interface, font size and text-colour themes, a window that folds down to small screens, and file associations for .torrent files, magnet: links and media.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-key"/></svg></div>
+          <h3>Encrypted settings backup</h3>
+          <p><b>Export / Import Settings</b> writes every setting and key into one passphrase-encrypted <code>.dfc</code> file (PBKDF2-SHA256 + Fernet). A wrong passphrase or a tampered file fails closed.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-refresh"/></svg></div>
+          <h3>Updates itself</h3>
+          <p>A daily check (or <b>Help &rarr; Check for Updates</b>) downloads the installer in parallel ranges, verifies its sha256, waits for you to quit, installs silently and relaunches you into the new version. Keys and settings stay.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="chapter" id="index" aria-labelledby="index-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">07</span>
+        <div>
+          <p class="kicker">The full index</p>
+          <h2 id="index-title">Every capability, tab by tab.</h2>
+          <p class="lede">The cards above are the highlights. This is the whole list &mdash; every tab, every subsystem and the app-wide things that hold it together.</p>
+        </div>
+      </header>
+      <div class="index-grid">
+        <section class="index-col" aria-labelledby="ix-agent">
+          <h3 id="ix-agent"><span class="ico"><svg aria-hidden="true"><use href="#i-spark"/></svg></span> Agent</h3>
+          <ul>
+            <li>Chat with <b>100 built-in tools</b> across every tab</li>
+            <li>Providers: Venice AI (uncensored DeepSeek), DeepSeek, OpenRouter, custom endpoint, local model</li>
+            <li>Streaming replies with reasoning shown; a fast model for quick replies</li>
+            <li>Shared AI key built in &mdash; bring your own any time</li>
+            <li>Tasks sidebar: every conversation saved with its full context</li>
+            <li>Memory: save, search, list, edit and forget facts</li>
+            <li>Voice input through local faster-whisper</li>
+            <li>Web search through DuckDuckGo, Brave and Perplexity</li>
+            <li>Confirmation previews and a user-only YOLO switch</li>
+            <li>Torrent watchdog: diagnose, alternate trackers, alternate release</li>
+            <li>Configures keys, settings, sources, RSS and subtitles for you</li>
+            <li>Optional background music while you chat</li>
+          </ul>
+        </section>
+        <section class="index-col" aria-labelledby="ix-browse">
+          <h3 id="ix-browse"><span class="ico"><svg aria-hidden="true"><use href="#i-globe"/></svg></span> Browse</h3>
+          <ul>
+            <li>Chromium via QtWebEngine: tabs, address bar, history, clear-history, bookmarks, DevTools</li>
+            <li>Private tabs: no page bridge and a separate storage session</li>
+            <li>Ad and tracker blocker with per-site exceptions and a session count</li>
+            <li>Certificate warnings ask first (default reject); JavaScript dialogs work</li>
+            <li>Camera, mic and screen capture refused; other permissions default to no</li>
+            <li><code>magnet:</code> links handed to the engine; dangerous schemes blocked</li>
+            <li>In-page media detection: download with cookies, or play in DeepFlux</li>
+            <li>Site Grabber: discovers the site&rsquo;s search, scans cards and packed scripts, batch-queues</li>
+            <li>Chrome extension and native-messaging host, registered by the installer</li>
+            <li>In-page video fullscreen and a tab strip that fits itself</li>
+          </ul>
+        </section>
+        <section class="index-col" aria-labelledby="ix-download">
+          <h3 id="ix-download"><span class="ico"><svg aria-hidden="true"><use href="#i-download"/></svg></span> Download</h3>
+          <ul>
+            <li>libtorrent: magnets, .torrent files, file priorities, sequential download</li>
+            <li>Stream while downloading: plays the growing file</li>
+            <li>Per-torrent rate limits, recheck, reannounce, trackers, swarm stats</li>
+            <li>Diagnose a swarm; find alternate trackers and an alternate release</li>
+            <li>Organize: analyze, then apply rename and category plans</li>
+            <li>Queue limits, categories, save paths</li>
+            <li>Segmented HTTP: parallel ranges, resume, priority, pause / retry / cancel</li>
+            <li>HLS and DASH captured and remuxed by the bundled FFmpeg</li>
+            <li>yt-dlp &mdash; YouTube and 1,754 extractors, height cap, self-updating</li>
+            <li>Jackett / Torznab search, indexer auto-sync, FlareSolverr support</li>
+            <li>RSS subscriptions with auto-download and GUID tracking</li>
+          </ul>
+        </section>
+        <section class="index-col" aria-labelledby="ix-play">
+          <h3 id="ix-play"><span class="ico"><svg aria-hidden="true"><use href="#i-play"/></svg></span> Play</h3>
+          <ul>
+            <li>Sources: M3U URL, local M3U file, Xtream Codes (live, VOD, series), local media folders</li>
+            <li>Poster grid with categories and search in any word order</li>
+            <li>Sort: playlist order, channel number (<code>tvg-chno</code>) or name</li>
+            <li>Favourites and recently watched; hidden counts in the sidebar</li>
+            <li>XMLTV guide, now/next, Guide Matching, manual Fix guide, Guide Mapping page</li>
+            <li>Stream Check (fast or thorough), verdicts, Hide dead, agent tool</li>
+            <li>Hide patterns per source: groups, names, wildcards, up to 200 rules</li>
+            <li>Alternate feeds, Try another feed, refusal-triggered source refresh</li>
+            <li>Auto-refresh (15-minute floor) and auto-try next source</li>
+            <li>Export Lineup (M3U) and Export Favorites (.strm); channel logo override</li>
+            <li>LAN sharing: HDHomeRun, Xtream Codes, XMLTV, SSDP discovery, relay modes</li>
+            <li>Player: mpv gpu-next HDR10 / Dolby Vision, hardware decode, audio-delay sync</li>
+            <li>Subtitles via OpenSubtitles or local files; preferred audio and subtitle languages</li>
+            <li>VLC backend option; SVP 4 motion interpolation; MilkDrop via Butterchurn</li>
+            <li>Multiview: 4&times;4, 2&times;2 and dual splits; every tile may stream</li>
+            <li>Metadata and artwork: TMDb, TVmaze, OMDb, Fanart.tv, Wikipedia, frame-grab fallback</li>
+            <li>Info view over the player; episode lists; Start Recording via FFmpeg</li>
+            <li>Compact always-on-top PiP; regular and pure fullscreen; Stop all streams</li>
+            <li>Mini player: light boot, one-pass logo intro, morph, queue, &plusmn;10 s skip</li>
+            <li>Artwork and metadata cache: location, size limit, clear</li>
+          </ul>
+        </section>
+        <section class="index-col" aria-labelledby="ix-command">
+          <h3 id="ix-command"><span class="ico"><svg aria-hidden="true"><use href="#i-folder"/></svg></span> Command</h3>
+          <ul>
+            <li>Two panes, each with folder tabs (up to 12)</li>
+            <li>F-key bar, keyboard selection and incremental search</li>
+            <li>Recursive folder sizes, with a Size column toggle</li>
+            <li>Copy, move, rename, delete, new folder</li>
+            <li>Batch rename: regex, case, numbering or a pasted list &mdash; with rollback</li>
+            <li>Agent tools: state, navigate, select and transfer (confirmation-gated)</li>
+          </ul>
+        </section>
+        <section class="index-col" aria-labelledby="ix-more">
+          <h3 id="ix-more"><span class="ico"><svg aria-hidden="true"><use href="#i-activity"/></svg></span> Room &amp; System Health</h3>
+          <ul>
+            <li><b>Room:</b> OnlyHumans community chat inside the app, on its own profile</li>
+            <li><b>System Health:</b> CPU, memory and pagefile readings</li>
+            <li>GPU temperature, fan, power and VRAM; disk read and write throughput</li>
+            <li>Sampled only while its tab is open; a <code>system_health</code> agent tool</li>
+          </ul>
+        </section>
+        <section class="index-col index-col--wide" aria-labelledby="ix-app">
+          <h3 id="ix-app"><span class="ico"><svg aria-hidden="true"><use href="#i-sliders"/></svg></span> App &amp; platform</h3>
+          <ul>
+            <li>Interface in <b>English and 简体中文</b>; font size and text-colour themes</li>
+            <li>Responsive layout that folds down to small windows</li>
+            <li>Export / Import Settings: passphrase-encrypted <code>.dfc</code> (PBKDF2-SHA256 + Fernet)</li>
+            <li>File and protocol associations: .torrent, <code>magnet:</code>, media, web pages</li>
+            <li>Tray icon with completion toasts; single-instance behaviour</li>
+            <li>Token-protected loopback control API on 127.0.0.1</li>
+            <li>Anonymous usage ping (install id, version, OS), one click to off</li>
+            <li>Updates daily or on demand: parallel download, sha256 check, silent install</li>
+            <li>Crash log on fatal errors; in-app User Guide</li>
+            <li>Installer: per-user, keeps settings, optional Jackett + FlareSolverr + local-model steps</li>
+            <li>Android companion APK in the same brand; MIT licence, source on GitHub</li>
+            <li>Uninstall removes app data only after asking</li>
+          </ul>
+        </section>
+        <section class="index-note" aria-label="About this list">
+          <p>Every agent-facing capability is spelled out, tool by tool, in the 100-entry toolbox above. Everything else here can be done by hand &mdash; or asked for in the chat.</p>
+          <a href="#agent">Open the toolbox <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        </section>
+      </div>
+    </section>
+
+    <section class="chapter" id="under-the-hood" aria-labelledby="hood-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">08</span>
+        <div>
+          <p class="kicker">Under the hood</p>
+          <h2 id="hood-title">Seven applications&rsquo; worth of plumbing, in one installer.</h2>
+          <p class="lede">No browser wrapper, no toy engines: a native Qt desktop application built on the same libraries the specialists use.</p>
+        </div>
+      </header>
+      <dl class="spec">
+        <div class="spec-row">
+          <dt>Desktop shell</dt>
+          <dd>Python 3.11 and Qt 6 (PySide6) in a native window, with a custom dark theme, a responsive layout and a Qt-light mini player that boots first and morphs into the full app.</dd>
+        </div>
+        <div class="spec-row">
+          <dt>Web engine</dt>
+          <dd>Chromium through QtWebEngine. The page bridge (<code>window.deepflux</code>) lives in an isolated JavaScript world; private tabs never receive it.</dd>
+        </div>
+        <div class="spec-row">
+          <dt>BitTorrent</dt>
+          <dd>libtorrent-rasterbar: its own alert stream, fast-resume data, sequential streaming and per-file priorities &mdash; no simplified reimplementation.</dd>
+        </div>
+        <div class="spec-row">
+          <dt>Transfers</dt>
+          <dd>Segmented byte-range HTTP with Chrome-impersonating TLS (curl_cffi) where a site checks fingerprints; HLS/DASH parsed and remuxed with FFmpeg.</dd>
+        </div>
+        <div class="spec-row">
+          <dt>Media</dt>
+          <dd>libmpv with gpu-next / libplacebo for HDR10 and Dolby Vision tone mapping; optional VLC backend; MilkDrop through Butterchurn (WebGL); SVP 4 motion interpolation out-of-process.</dd>
+        </div>
+        <div class="spec-row">
+          <dt>Extraction</dt>
+          <dd>yt-dlp bundled; a scoped loader lets a newer extractor set drop in without rebuilding the app &mdash; so a YouTube change no longer waits for a release.</dd>
+        </div>
+        <div class="spec-row">
+          <dt>AI</dt>
+          <dd>llama.cpp (CPU + Vulkan) for local models, faster-whisper over CTranslate2 for voice, and any OpenAI-compatible endpoint for the cloud.</dd>
+        </div>
+        <div class="spec-row">
+          <dt>Data</dt>
+          <dd>SQLite caches for EPG, metadata, artwork and stream health. Playlists, sessions, keys and history live in your own user folder.</dd>
+        </div>
+        <div class="spec-row">
+          <dt>Security</dt>
+          <dd>Token-gated loopback control API on 127.0.0.1; a confirmation gate around sensitive agent tools; fetches reject private-network targets and re-check every redirect; sharing credentials are generated by the app and never logged.</dd>
+        </div>
+        <div class="spec-row">
+          <dt>Delivery</dt>
+          <dd>PyInstaller one-dir bundle and an Inno Setup installer; per-user by default (no admin prompt); sha256-pinned self-updates. MIT licence.</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="chapter" id="android" aria-labelledby="android-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">09</span>
+        <div>
+          <p class="kicker">Android companion</p>
+          <h2 id="android-title">The engine, in your pocket.</h2>
+        </div>
+      </header>
+      <div class="android-panel">
+        <div>
+          <p class="lede" style="margin-top:0">A native Kotlin/Compose app for Android 8.0 and later: the real libtorrent engine, IPTV with a guide, the agent &mdash; and the same dark brand as the desktop.</p>
+        </div>
+        <ul class="fact-list">
+          <li><span class="tick" aria-hidden="true"><svg><use href="#i-check"/></svg></span><span><b>Torrents:</b> magnets and .torrent files, sequential streaming while downloading, pause/resume, background service with a notification, MediaStore export.</span></li>
+          <li><span class="tick" aria-hidden="true"><svg><use href="#i-check"/></svg></span><span><b>IPTV:</b> M3U playlists and Xtream Codes logins, channel browser with XMLTV &ldquo;now playing&rdquo;, playback in the built-in player.</span></li>
+          <li><span class="tick" aria-hidden="true"><svg><use href="#i-check"/></svg></span><span><b>Codecs:</b> ExoPlayer with an FFmpeg audio fallback for Dolby sound, plus a VLC compatibility player for what a phone cannot decode itself.</span></li>
+          <li><span class="tick" aria-hidden="true"><svg><use href="#i-check"/></svg></span><span><b>Agent:</b> chat with saved tasks, a choice of AI provider and model, and torrent control from the conversation.</span></li>
+          <li><span class="tick" aria-hidden="true"><svg><use href="#i-check"/></svg></span><span><b>English &amp; 简体中文</b>, and its own in-app updater. Free APK: Android 8.0+, arm64-v8a, armeabi-v7a and x86_64.</span></li>
+        </ul>
+      </div>
+    </section>
+    <section class="chapter" id="install" aria-labelledby="install-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">10</span>
+        <div>
+          <p class="kicker">Install</p>
+          <h2 id="install-title">Two minutes, no account.</h2>
+          <p class="lede">Windows installs per-user without an admin prompt and keeps your settings on every upgrade. Android is one signed APK.</p>
+        </div>
+      </header>
       <div class="note">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="rgba(238,244,255,0.5)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>
+        <svg aria-hidden="true"><use href="#i-spark"/></svg>
         <p>The agent works out of the box &mdash; a shared AI key is built in and
         rotates with every release. Bring your own key or run a local model:
-        <b>Settings&nbsp;&rarr;&nbsp;AI &amp; API Keys&nbsp;&rarr;&nbsp;AI Agent Key…</b>.</p>
+        <b>Settings&nbsp;&rarr;&nbsp;AI &amp; API Keys&nbsp;&rarr;&nbsp;AI Agent Key&hellip;</b>.</p>
       </div>
       <div class="tabs">
         <div class="tablist" role="tablist" aria-label="Choose your platform">
@@ -975,7 +1574,7 @@
         <div class="tabpanel" role="tabpanel" id="panel-win" aria-labelledby="tab-win">
           <div class="panel-head">
             <div>
-              <div class="panel-title">Windows 10 / 11 &middot; 64-bit</div>
+              <h3 class="panel-title">Windows 10 / 11 &middot; 64-bit</h3>
               <div class="panel-sub">v10.1 &middot; 524.6 MB &middot; per-user, no admin &middot; updates itself</div>
             </div>
             <a class="btn btn-ghost btn-panel" href="/api/download?f=DeepFlux10.1Setup.exe" download>
@@ -984,10 +1583,11 @@
             </a>
           </div>
           <ol class="steps">
-            <li><b>Run the setup</b> &mdash; installs per-user with no UAC
-            prompt, keeps your settings on upgrades.</li>
-            <li>Optional: check the boxes for <b>Jackett search</b> or a
-            <b>local AI model</b>.</li>
+            <li><b>Run the setup</b> &mdash; it installs for your user only, with no
+            UAC prompt, and keeps your settings and keys on upgrades.</li>
+            <li>On the last page, the boxes for <b>Jackett</b> (torrent search) and
+            <b>FlareSolverr</b> (Cloudflare-protected indexers) are already ticked.
+            The installer can also fetch a <b>local AI model</b> on request.</li>
             <li>SmartScreen? <b>More info &rarr; Run anyway</b> &mdash; the
             build is unsigned.</li>
           </ol>
@@ -1000,11 +1600,10 @@
             </div>
           </details>
         </div>
-
         <div class="tabpanel" role="tabpanel" id="panel-android" aria-labelledby="tab-android" hidden>
           <div class="panel-head">
             <div>
-              <div class="panel-title">Android 8.0+ &middot; APK</div>
+              <h3 class="panel-title">Android 8.0+ &middot; APK</h3>
               <div class="panel-sub">v1.4.16 &middot; 212.6 MB &middot; arm64-v8a &middot; armeabi-v7a &middot; x86_64</div>
             </div>
             <a class="btn btn-ghost btn-panel" href="/api/download?f=DeepFlux-1.4.16-Android.apk" download>
@@ -1018,7 +1617,7 @@
             once.</li>
             <li>Play Protect warning? Choose <b>Install anyway</b> &mdash;
             the APK is signed, just sideloaded.</li>
-            <li>Torrent search is built in — it searches the web for you,
+            <li>Torrent search is built in &mdash; it searches the web for you,
             no setup or extra services needed.</li>
           </ol>
           <details class="verify">
@@ -1033,32 +1632,42 @@
       </div>
     </section>
 
-    <section class="block" id="trust" aria-label="How DeepFlux treats you">
-      <div class="section-head">
-        <div class="kicker">Privacy by design</div>
-      </div>
+    <section class="chapter" id="trust" aria-labelledby="trust-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">11</span>
+        <div>
+          <p class="kicker">Privacy by design</p>
+          <h2 id="trust-title">Local by default. Open by licence.</h2>
+          <p class="lede">Your files, history and keys live on your machine. What leaves it is your choice, not the price of the software.</p>
+        </div>
+      </header>
       <div class="pillars">
         <div class="pillar">
-          <div class="mark"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#5bc8f5" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></div>
+          <div class="mark"><svg aria-hidden="true"><use href="#i-shield"/></svg></div>
           <div>
-            <h3>You approve everything</h3>
-            <p>Installs, deletions, downloads &mdash; the agent asks before
-            anything sensitive.</p>
+            <h3>The gate is yours</h3>
+            <p>Sensitive tool calls stop at a confirmation preview unless you turn YOLO mode on &mdash; and only you can turn it on or off.</p>
           </div>
         </div>
         <div class="pillar">
-          <div class="mark"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#5bc8f5" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
+          <div class="mark"><svg aria-hidden="true"><use href="#i-lock"/></svg></div>
           <div>
             <h3>Runs on your machine</h3>
-            <p>Files, history and keys stay local. The anonymous usage ping is
-            one click to off.</p>
+            <p>Files, history, keys and caches stay in your user folder. The only outbound signal is an anonymous ping (install id, version, OS) with a one-click off switch.</p>
           </div>
         </div>
         <div class="pillar">
-          <div class="mark"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#5bc8f5" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></div>
+          <div class="mark"><svg aria-hidden="true"><use href="#i-key"/></svg></div>
           <div>
             <h3>No account, no lock-in</h3>
-            <p>Free. Your setup exports to a file and moves with you.</p>
+            <p>Free. Export your settings to a passphrase-encrypted file and import them anywhere; nothing is tied to an account.</p>
+          </div>
+        </div>
+        <div class="pillar">
+          <div class="mark"><svg aria-hidden="true"><use href="#i-spark"/></svg></div>
+          <div>
+            <h3>Open source, MIT</h3>
+            <p>Every line is on <a href="https://github.com/ex4n1m0/DeepFlux" target="_blank" rel="noopener">GitHub</a>. Audit it, build it, fork it.</p>
           </div>
         </div>
       </div>
@@ -1069,6 +1678,7 @@
         <img class="banner" src="DeepFlux-rot.webp" alt="DeepFlux logo">
       </div>
     </section>
+<!--MAIN-->
   </main>
 
   <footer class="social">
@@ -1087,18 +1697,16 @@
       </a>
     </div>
     <a class="listed" href="https://worthatap.com/apps/deepflux" target="_blank" rel="noopener"><img src="listed-worthatap.svg" alt="Listed on Worth a Tap" width="228" height="56"></a>
-    <p class="fineprint">&copy; 2026 DeepFlux &middot; deepflux.space &middot; <a href="privacy.html" style="color:inherit">Privacy policy</a></p>
+    <p class="fineprint">&copy; 2026 DeepFlux &middot; deepflux.space &middot; <a href="privacy.html">Privacy policy</a></p>
   </footer>
 
   <script>
-    window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
-  </script>
-  <script defer src="/_vercel/insights/script.js"></script>
-  <script>
-    // Live "users online" + download counter, fed by /api/stats (Upstash
-    // presence set behind it). Hidden entirely while stats are unavailable.
+    // Live "users online" + download counter, fed by /api/stats (presence set
+    // behind it). Hidden entirely while stats are unavailable; skipped on a
+    // local file:// open, where a fetch can only fail.
     (function () {
       var el = document.getElementById('live');
+      if (!el || location.protocol === 'file:') return;
       function refresh() {
         fetch('/api/stats', { cache: 'no-store' })
           .then(function (r) { return r.json(); })
@@ -1111,7 +1719,7 @@
             if (typeof s.downloads === 'number' && s.downloads > 0) {
               bits.push(s.downloads.toLocaleString('en-US') + ' downloads');
             }
-            if (bits.length) { el.innerHTML = bits.join(' &nbsp;·&nbsp; '); el.hidden = false; }
+            if (bits.length) { el.innerHTML = bits.join(' &nbsp;&middot;&nbsp; '); el.hidden = false; }
             else { el.hidden = true; }
           })
           .catch(function () { el.hidden = true; });
@@ -1152,48 +1760,36 @@
     })();
 
     (function () {
-      // Checksum copy buttons.
+      // Copy-to-clipboard helper: checksums and prompt chips.
+      function copyText(text, done) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done, done);
+          return;
+        }
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); } catch (err) {}
+        document.body.removeChild(ta);
+        done();
+      }
       document.querySelectorAll('[data-copy]').forEach(function (btn) {
+        var label = btn.textContent;
         btn.addEventListener('click', function () {
-          var done = function () {
-            btn.textContent = 'Copied \u2713';
-            setTimeout(function () { btn.textContent = 'Copy'; }, 1600);
-          };
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(btn.dataset.copy).then(done, done);
-          } else {
-            var ta = document.createElement('textarea');
-            ta.value = btn.dataset.copy;
-            document.body.appendChild(ta);
-            ta.select();
-            try { document.execCommand('copy'); } catch (err) {}
-            document.body.removeChild(ta);
-            done();
-          }
+          copyText(btn.dataset.copy, function () {
+            btn.textContent = 'Copied';
+            setTimeout(function () { btn.textContent = label; }, 1600);
+          });
         });
       });
-    })();
-
-    (function () {
-      // Prompt chips: click to copy a ready-made agent prompt.
       document.querySelectorAll('.prompt').forEach(function (btn) {
         var label = btn.textContent;
         btn.addEventListener('click', function () {
-          var done = function () {
-            btn.textContent = 'Copied \u2713';
+          copyText(btn.dataset.prompt, function () {
+            btn.textContent = 'Copied';
             setTimeout(function () { btn.textContent = label; }, 1600);
-          };
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(btn.dataset.prompt).then(done, done);
-          } else {
-            var ta = document.createElement('textarea');
-            ta.value = btn.dataset.prompt;
-            document.body.appendChild(ta);
-            ta.select();
-            try { document.execCommand('copy'); } catch (err) {}
-            document.body.removeChild(ta);
-            done();
-          }
+          });
         });
       });
     })();
@@ -1201,24 +1797,20 @@
     (function () {
       // Android visitors: the APK becomes the first, primary button and the
       // nav Download pill points at it.
-      var ua = navigator.userAgent;
-      if (/Android/i.test(ua)) {
-        var ap = document.getElementById('dl-android');
-        var pr = document.getElementById('dl-primary');
-        if (ap && pr && ap !== pr) {
-          pr.parentNode.insertBefore(ap, pr);
-          ap.classList.remove('btn-ghost'); ap.classList.add('btn-primary');
-          pr.classList.remove('btn-primary'); pr.classList.add('btn-ghost');
-          var navA = document.querySelector('nav.top a.btn[href^="/api/download"]');
-          if (navA) navA.href = ap.href;
-        }
-        return;
+      if (!/Android/i.test(navigator.userAgent)) return;
+      var ap = document.getElementById('dl-android');
+      var pr = document.getElementById('dl-primary');
+      if (ap && pr && ap !== pr) {
+        pr.parentNode.insertBefore(ap, pr);
+        ap.classList.remove('btn-ghost'); ap.classList.add('btn-primary');
+        pr.classList.remove('btn-primary'); pr.classList.add('btn-ghost');
+        var navA = document.querySelector('nav.top a.btn[href^="/api/download"]');
+        if (navA) navA.href = ap.href;
       }
     })();
 
-    // Language dropdown: close on outside click or Escape (focus returns to
-    // the trigger).
     (function () {
+      // Language dropdown: close on outside click or Escape.
       document.querySelectorAll('details.lang').forEach(function (d) {
         document.addEventListener('click', function (e) {
           if (d.open && !d.contains(e.target)) d.removeAttribute('open');
@@ -1231,6 +1823,68 @@
           }
         });
       });
+    })();
+
+    (function () {
+      // Section navigation: highlight the section in view and grow the top
+      // hairline with reading progress.
+      var links = Array.prototype.slice.call(document.querySelectorAll('a.navlink[href^="#"]'));
+      var bar = document.getElementById('scrollProgress');
+      // every chapter section, not only the ones in the nav: a section with
+      // no nav entry (#index, #around...) clears the highlight instead of
+      // leaving the previous link lit.
+      var sections = Array.prototype.slice.call(document.querySelectorAll('main section[id]'));
+      var ticking = false;
+      function update() {
+        ticking = false;
+        var y = window.scrollY || document.documentElement.scrollTop || 0;
+        var max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+        if (bar) bar.style.transform = 'scaleX(' + Math.min(1, Math.max(0, y / max)).toFixed(4) + ')';
+        var current = '';
+        sections.forEach(function (sec) {
+          if (sec.getBoundingClientRect().top <= 140) current = sec.id;
+        });
+        links.forEach(function (a) {
+          if (current && a.getAttribute('href') === '#' + current) a.setAttribute('aria-current', 'true');
+          else a.removeAttribute('aria-current');
+        });
+      }
+      function queue() {
+        if (!ticking) { ticking = true; requestAnimationFrame(update); }
+      }
+      window.addEventListener('scroll', queue, { passive: true });
+      window.addEventListener('resize', queue);
+      update();
+    })();
+
+    (function () {
+      // Toolbox filter: narrows the 100 tool names as you type.
+      var input = document.getElementById('toolFilter');
+      if (!input) return;
+      var groups = Array.prototype.slice.call(document.querySelectorAll('.tool-group'));
+      var count = document.getElementById('toolCount');
+      var empty = document.getElementById('toolEmpty');
+      var total = 0;
+      groups.forEach(function (g) { total += g.querySelectorAll('li').length; });
+      function apply() {
+        var q = input.value.trim().toLowerCase();
+        var shown = 0;
+        groups.forEach(function (g) {
+          var items = g.querySelectorAll('li');
+          var n = 0;
+          items.forEach(function (li) {
+            var hit = !q || li.textContent.toLowerCase().indexOf(q) !== -1;
+            li.hidden = !hit;
+            if (hit) n++;
+          });
+          g.hidden = n === 0;
+          shown += n;
+        });
+        if (count) count.textContent = q ? (shown + ' of ' + total + ' tools') : (total + ' tools');
+        if (empty) empty.hidden = shown !== 0;
+      }
+      input.addEventListener('input', apply);
+      apply();
     })();
   </script>
 </body>

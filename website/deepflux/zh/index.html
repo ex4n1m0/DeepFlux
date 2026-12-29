@@ -1,21 +1,16 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-zcode-design>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DeepFlux — 超级智能媒体工具</title>
-<meta name="description" content="DeepFlux —— 免费开源的 AI 驱动下载管理器，内置浏览器、媒体播放器、社区聊天室和文件管理器。智能体驱动整个应用。">
-<meta name="theme-color" content="#050507">
+<meta name="description" content="DeepFlux 是免费开源的 Windows 全能媒体工具：BitTorrent 引擎、多线程下载器、Chromium 浏览器、带节目单的 IPTV 播放器、文件管理器和本地 AI —— 由自带 100 个工具的智能体驱动。另有安卓版。">
+<meta name="theme-color" content="#05060a">
 <link rel="icon" type="image/webp" href="../DeepFlux.webp">
-<!-- hreflang: EN 原页为默认版本 -->
-<link rel="canonical" href="https://deepflux.space/deepflux/zh/">
-<link rel="alternate" hreflang="en" href="https://deepflux.space/deepflux/">
-<link rel="alternate" hreflang="zh-CN" href="https://deepflux.space/deepflux/zh/">
-<link rel="alternate" hreflang="x-default" href="https://deepflux.space/deepflux/">
 <!-- Open Graph -->
 <meta property="og:title" content="DeepFlux — 超级智能媒体工具">
-<meta property="og:description" content="超级智能的开源下载管理器，内置浏览器、媒体播放器、社区聊天室和文件管理器 —— 智能体为你驱动一切。Windows 与安卓免费下载。">
-<meta property="og:image" content="https://deepflux.space/deepflux/DeepOG6.jpg">
+<meta property="og:description" content="种子下载、直接下载、直播电视、Chromium 浏览器、文件管理器与本地 AI —— 都在一个智能体可操控的窗口里。Windows 与安卓免费开源。">
+<meta property="og:image" content="https://deepflux.space/deepflux/DeepOG7.jpg">
 <meta property="og:url" content="https://deepflux.space/deepflux/zh/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="DeepFlux">
@@ -23,45 +18,53 @@
 <!-- Twitter Card -->
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="DeepFlux — 超级智能媒体工具">
-<meta name="twitter:description" content="超级智能的开源下载管理器，内置浏览器、媒体播放器、社区聊天室和文件管理器 —— 智能体为你驱动一切。Windows 与安卓免费下载。">
-<meta name="twitter:image" content="https://deepflux.space/deepflux/DeepOG6.jpg">
-<!-- 字体：Google Fonts 在中国大陆无法访问，此处改为自托管的 latin 子集
-     （可变字重），中文字形由系统字体栈（苹方 / 微软雅黑）按字符回退渲染。 -->
+<meta name="twitter:description" content="种子下载、直接下载、直播电视、Chromium 浏览器、文件管理器与本地 AI —— 都在一个智能体可操控的窗口里。Windows 与安卓免费开源。">
+<meta name="twitter:image" content="https://deepflux.space/deepflux/DeepOG7.jpg">
+<link rel="canonical" href="https://deepflux.space/deepflux/zh/">
+<link rel="alternate" hreflang="en" href="https://deepflux.space/deepflux/">
+<link rel="alternate" hreflang="zh-CN" href="https://deepflux.space/deepflux/zh/">
+<link rel="alternate" hreflang="x-default" href="https://deepflux.space/deepflux/">
+<!-- Fonts: self-hosted OFL variable fonts (the same files the zh page
+     uses). No third-party font CDN — the page renders fully offline-safe. -->
 <style>
-  /* 自托管 latin 可变字体（woff2，同一文件覆盖全部字重） */
-  @font-face {
-    font-family: "Inter";
-    font-style: normal;
-    font-weight: 100 900;
-    font-display: swap;
-    src: url("../fonts/Inter-var.woff2") format("woff2");
-    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+20AC, U+FFFD;
-  }
-  @font-face {
-    font-family: "Space Grotesk";
-    font-style: normal;
-    font-weight: 100 900;
-    font-display: swap;
-    src: url("../fonts/SpaceGrotesk-var.woff2") format("woff2");
-    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+20AC, U+FFFD;
-  }
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../fonts/Inter-var.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FFFD;
+}
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../fonts/SpaceGrotesk-var.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FFFD;
+}
+</style>
+<style>
   :root {
-    --bg: #050507;
-    --ink: #eef4ff;
-    --muted: rgba(238, 244, 255, 0.70);
-    --faint: rgba(238, 244, 255, 0.72);
-    --ghost: rgba(238, 244, 255, 0.66);
+    --bg: #05060a;
+    --ink: #f2f6fd;
+    --muted: rgba(232, 238, 250, 0.76);
+    --faint: rgba(226, 233, 245, 0.62);
     --line: rgba(255, 255, 255, 0.08);
-    --card: rgba(255, 255, 255, 0.024);
+    --line-2: rgba(255, 255, 255, 0.16);
+    --card: linear-gradient(180deg, rgba(255, 255, 255, 0.052), rgba(255, 255, 255, 0.018));
+    --flash: rgba(255, 255, 255, 0.032);
     --cyan: #5bc8f5;
     --blue: #4f7df9;
     --violet: #8b5cf6;
     --magenta: #b44bf0;
     --green: #4ade80;
-    --grad: linear-gradient(90deg, #5bc8f5 0%, #4f7df9 42%, #8b5cf6 72%, #b44bf0 100%);
-    --font-display: "Space Grotesk", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
-    --font-body: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+    --grad: linear-gradient(90deg, #5bc8f5 0%, #4f7df9 40%, #8b5cf6 72%, #b44bf0 100%);
+    --font-display: "Space Grotesk", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+    --font-body: "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
     --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
+    --ease: cubic-bezier(0.2, 0, 0, 1);
+    --shell: 1180px;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html { scroll-behavior: smooth; }
@@ -72,706 +75,686 @@
     color: var(--ink);
     font-family: var(--font-body);
     font-size: 16px;
-    line-height: 1.7;
+    line-height: 1.6;
     min-height: 100vh;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-start;
+    -webkit-font-smoothing: antialiased;
   }
   ::selection { background: rgba(139, 92, 246, 0.45); }
   :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; border-radius: 4px; }
+  a { color: inherit; }
+  img { max-width: 100%; }
+  h1, h2, h3, h4 { text-wrap: balance; }
+  p { text-wrap: pretty; }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+  .sprite svg, .ico svg, .mark svg { display: block; }
 
   a.skip {
     position: absolute; left: -9999px; top: 0; z-index: 100;
-    background: var(--ink); color: #050507;
+    background: var(--ink); color: #05060a;
     padding: 10px 18px; border-radius: 0 0 12px 0;
-    font-weight: 600; font-size: 0.85rem; text-decoration: none;
+    font-weight: 600; font-size: 0.875rem; text-decoration: none;
   }
   a.skip:focus { left: 0; }
 
   /* ---- Ambient background: echoes the wordmark's cyan→violet bloom ---- */
   .ambient {
-    position: fixed;
-    inset: 0;
-    z-index: -2;
-    pointer-events: none;
+    position: fixed; inset: 0; z-index: -2; pointer-events: none;
     background:
-      radial-gradient(52rem 30rem at 12% -6%, rgba(43, 122, 245, 0.14), transparent 60%),
-      radial-gradient(46rem 28rem at 88% -4%, rgba(139, 92, 246, 0.12), transparent 60%),
-      radial-gradient(40rem 26rem at 50% 118%, rgba(76, 201, 240, 0.05), transparent 65%);
+      radial-gradient(54rem 30rem at 10% -8%, rgba(43, 122, 245, 0.13), transparent 62%),
+      radial-gradient(46rem 28rem at 90% -6%, rgba(139, 92, 246, 0.12), transparent 62%),
+      radial-gradient(40rem 26rem at 50% 112%, rgba(76, 201, 240, 0.05), transparent 65%);
   }
   .grid-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
+    position: fixed; inset: 0; z-index: -1; pointer-events: none;
     background-image:
-      linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
-    background-size: 56px 56px;
-    -webkit-mask-image: radial-gradient(72rem 44rem at 50% 0%, #000 30%, transparent 78%);
-            mask-image: radial-gradient(72rem 44rem at 50% 0%, #000 30%, transparent 78%);
+      linear-gradient(rgba(255, 255, 255, 0.026) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.026) 1px, transparent 1px);
+    background-size: 64px 64px;
+    -webkit-mask-image: radial-gradient(72rem 46rem at 50% 0%, #000 28%, transparent 78%);
+            mask-image: radial-gradient(72rem 46rem at 50% 0%, #000 28%, transparent 78%);
+  }
+  .scroll-progress {
+    position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 80;
+    background: var(--grad);
+    transform-origin: 0 50%; transform: scaleX(0);
+    pointer-events: none;
   }
 
-  .page {
-    width: 100%;
-    max-width: 1080px;
-    margin: 0 auto;
-    padding: 0 24px;
-  }
+  .shell { width: 100%; max-width: var(--shell); margin: 0 auto; padding: 0 clamp(20px, 4vw, 40px); }
+  main.shell { display: block; }
 
-  /* ---- 姊妹项目行（位于页脚） ---- */
-  .kin-row {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-wrap: wrap;
-    gap: 6px 14px;
-    padding: 4px 0;
-    font-size: 0.74rem;
-    color: var(--ghost);
-  }
-  .kin-label {
-    font-size: 0.66rem;
-    letter-spacing: 0.12em;
-    color: var(--ghost);
-  }
-  .kin-sep { width: 3px; height: 3px; border-radius: 50%; background: rgba(238, 244, 255, 0.22); }
-  a.kin-link {
-    color: var(--faint);
-    text-decoration: none;
-    white-space: nowrap;
-    transition: color 0.2s;
-  }
-  a.kin-link b { font-weight: 600; color: var(--muted); }
-  a.kin-link:hover, a.kin-link:focus-visible { color: var(--ink); }
-  a.kin-link:hover b, a.kin-link:focus-visible b { color: var(--ink); }
-
-  /* ---- 吸顶导航 ---- */
+  /* ---- Sticky top bar ---- */
   .topbar {
-    position: sticky;
-    top: 0;
-    z-index: 40;
-    width: 100%;
-    background: rgba(5, 5, 7, 0.78);
-    -webkit-backdrop-filter: blur(16px);
-            backdrop-filter: blur(16px);
+    position: sticky; top: 0; z-index: 60; width: 100%;
+    background: rgba(5, 6, 10, 0.74);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+            backdrop-filter: blur(18px) saturate(140%);
     border-bottom: 1px solid var(--line);
   }
-  nav.top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    padding: 12px 0;
-  }
-  nav.top .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    text-decoration: none;
-    color: var(--ink);
-  }
-  nav.top .brand img { width: 26px; height: 26px; display: block; }
-  nav.top .brand span {
-    font-family: var(--font-display);
-    font-weight: 600;
-    font-size: 1.05rem;
-    letter-spacing: 0.01em;
-  }
-  nav.top ul {
-    list-style: none;
-    display: flex;
-    align-items: center;
-    gap: 24px;
-  }
-  nav.top a.navlink {
-    color: var(--muted);
-    text-decoration: none;
-    font-size: 0.88rem;
-    letter-spacing: 0.02em;
-    transition: color 0.2s;
-  }
-  nav.top a.navlink:hover, nav.top a.navlink:focus-visible { color: var(--ink); }
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 5px 13px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.03);
-    font-size: 0.76rem;
-    letter-spacing: 0.07em;
-    color: var(--muted);
+  nav.top { display: flex; align-items: center; gap: 14px; height: 62px; }
+  .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); flex-shrink: 0; }
+  .brand img { width: 28px; height: 28px; display: block; }
+  .brand span { font-family: var(--font-display); font-weight: 600; font-size: 1.06rem; letter-spacing: 0.01em; }
+  .nav-links { list-style: none; display: flex; align-items: center; gap: 2px; margin-left: 12px; flex: 1; }
+  a.navlink {
+    position: relative; display: inline-block; padding: 8px 11px; border-radius: 8px;
+    color: var(--faint); text-decoration: none; font-size: 0.86rem; letter-spacing: 0.01em;
+    transition: color 0.15s var(--ease), background 0.15s var(--ease);
     white-space: nowrap;
   }
+  a.navlink:hover { color: var(--ink); background: rgba(255, 255, 255, 0.04); }
+  a.navlink[aria-current="true"] { color: var(--ink); }
+  a.navlink[aria-current="true"]::after {
+    content: ""; position: absolute; left: 11px; right: 11px; bottom: 1px; height: 1.5px;
+    background: var(--grad); border-radius: 1px;
+  }
+  .nav-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px;
+    background: rgba(255, 255, 255, 0.03); font-size: 0.8rem; letter-spacing: 0.04em;
+    color: var(--muted); white-space: nowrap;
+  }
 
-  /* ---- 语言切换（右上角导航） ---- */
+  /* ---- Language switcher (top-right nav) ---- */
   details.lang { position: relative; }
   details.lang > summary {
-    list-style: none;
-    cursor: pointer;
-    user-select: none;
-    gap: 7px;
-    transition: color 0.2s, border-color 0.2s;
+    list-style: none; cursor: pointer; user-select: none;
+    transition: color 0.15s var(--ease), border-color 0.15s var(--ease);
   }
   details.lang > summary::-webkit-details-marker { display: none; }
   details.lang > summary:hover,
-  details.lang > summary:focus-visible { color: var(--ink); border-color: rgba(255, 255, 255, 0.28); }
+  details.lang > summary:focus-visible { color: var(--ink); border-color: var(--line-2); }
   .lang-menu {
-    position: absolute;
-    right: 0;
-    top: calc(100% + 10px);
-    min-width: 150px;
-    padding: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 12px;
-    background: rgba(10, 12, 18, 0.94);
-    -webkit-backdrop-filter: blur(16px);
-            backdrop-filter: blur(16px);
-    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
-    z-index: 60;
+    position: absolute; right: 0; top: calc(100% + 10px); min-width: 156px; padding: 6px;
+    border: 1px solid var(--line-2); border-radius: 12px;
+    background: rgba(9, 11, 18, 0.96);
+    -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55); z-index: 70;
   }
   .lang-menu a {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 9px 12px;
-    border-radius: 8px;
-    font-size: 0.84rem;
-    color: var(--muted);
-    text-decoration: none;
-    white-space: nowrap;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 12px; border-radius: 8px; font-size: 0.86rem; color: var(--muted);
+    text-decoration: none; white-space: nowrap;
   }
   .lang-menu a:hover, .lang-menu a:focus-visible { background: rgba(255, 255, 255, 0.05); color: var(--ink); }
   .lang-menu a[aria-current="true"] { color: var(--ink); font-weight: 600; }
-  .lang-menu a .check { color: var(--cyan); font-size: 0.8rem; }
+  .lang-menu a .check { color: var(--cyan); font-size: 0.82rem; }
 
-  /* ---- 按钮 ---- */
+  /* ---- Buttons ---- */
   a.btn, button.btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    text-decoration: none;
-    border-radius: 999px;
-    padding: 14px 30px;
-    font-family: var(--font-display);
-    font-size: 0.95rem;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    cursor: pointer;
-    transition: transform 0.2s ease, box-shadow 0.25s ease, border-color 0.25s ease, background 0.25s ease, color 0.2s ease;
+    display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+    text-decoration: none; border-radius: 999px; padding: 13px 28px;
+    font-family: var(--font-display); font-size: 0.95rem; font-weight: 600;
+    letter-spacing: 0.03em; cursor: pointer; border: 1px solid transparent;
+    transition: transform 0.18s var(--ease), box-shadow 0.22s var(--ease), border-color 0.22s var(--ease), background 0.22s var(--ease), color 0.18s var(--ease);
   }
   a.btn-primary, button.btn-primary {
     color: #fff;
-    background: linear-gradient(90deg, rgba(91, 200, 245, 0.16), rgba(79, 125, 249, 0.20) 45%, rgba(139, 92, 246, 0.22));
-    border: 1px solid rgba(139, 92, 246, 0.55);
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.03) inset, 0 10px 42px rgba(79, 125, 249, 0.28);
+    background: linear-gradient(180deg, rgba(91, 200, 245, 0.18), rgba(79, 125, 249, 0.20) 45%, rgba(139, 92, 246, 0.26));
+    border-color: rgba(164, 124, 255, 0.55);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 10px 36px rgba(79, 125, 249, 0.26);
   }
   a.btn-primary:hover, a.btn-primary:focus-visible,
   button.btn-primary:hover, button.btn-primary:focus-visible {
-    transform: translateY(-2px);
-    border-color: rgba(180, 75, 240, 0.75);
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.05) inset, 0 14px 56px rgba(139, 92, 246, 0.42);
+    transform: translateY(-1px);
+    border-color: rgba(190, 140, 255, 0.8);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 14px 46px rgba(139, 92, 246, 0.38);
   }
   a.btn-ghost {
-    color: var(--muted);
-    border: 1px solid var(--line);
-    background: rgba(255, 255, 255, 0.02);
+    color: var(--muted); border-color: var(--line-2); background: rgba(255, 255, 255, 0.025);
   }
   a.btn-ghost:hover, a.btn-ghost:focus-visible {
-    color: var(--ink);
-    border-color: rgba(255, 255, 255, 0.28);
-    transform: translateY(-2px);
+    color: var(--ink); border-color: rgba(255, 255, 255, 0.34); transform: translateY(-1px);
   }
-  .btn-xl { padding: 17px 42px; font-size: 1.04rem; }
-  .btn-nav { padding: 9px 20px; font-size: 0.84rem; white-space: nowrap; }
-  .btn-panel { padding: 12px 26px; font-size: 0.9rem; white-space: nowrap; }
-  a.btn svg { flex-shrink: 0; }
+  .btn-xl { padding: 15px 30px; font-size: 0.99rem; }
+  .btn-nav { padding: 8px 17px; font-size: 0.84rem; letter-spacing: 0.02em; white-space: nowrap; }
+  .btn-panel { padding: 11px 20px; font-size: 0.88rem; letter-spacing: 0.02em; white-space: nowrap; }
+  a.btn svg, button.btn svg { flex-shrink: 0; }
 
-  /* ---- 首屏 ---- */
-  header.hero { text-align: center; padding: 28px 0 0; }
-  header.hero .eyebrow {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    gap: 9px;
-    font-size: 0.82rem;
-    letter-spacing: 0.12em;
-    color: var(--faint);
-    margin-bottom: 14px;
+  /* ---- Hero ---- */
+  header.hero { text-align: center; padding: clamp(40px, 6vw, 70px) 0 0; }
+  .eyebrow {
+    display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+    font-family: var(--font-mono); font-size: 0.76rem; letter-spacing: 0.16em;
+    text-transform: uppercase; color: var(--faint); margin-bottom: 10px;
   }
-  header.hero .eyebrow .spark {
-    width: 7px; height: 7px; border-radius: 50%;
-    background: var(--cyan);
-    box-shadow: 0 0 12px 2px rgba(91, 200, 245, 0.65);
-    animation: breathe 3.2s ease-in-out infinite;
+  .eyebrow .spark {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--cyan);
+    box-shadow: 0 0 10px 2px rgba(91, 200, 245, 0.65);
   }
-  @keyframes breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+  .eyebrow .sep { width: 1px; height: 11px; background: rgba(255, 255, 255, 0.2); }
+  .eyebrow a.eyebrow-link {
+    display: inline-block; padding: 4px 2px; margin: -4px 0;
+    color: var(--ink); text-decoration: none;
+    border-bottom: 1px solid rgba(139, 92, 246, 0.55);
+    transition: color 0.15s var(--ease), border-color 0.15s var(--ease);
+  }
+  .eyebrow a.eyebrow-link:hover, .eyebrow a.eyebrow-link:focus-visible { color: var(--cyan); border-color: var(--cyan); }
+  /* Hero wordmark banner (DeepFluxNov2026.webp): screen-blend the image so its
+     black drops into the page background and only the glow composites. */
+  .hero-banner { display: block; width: min(920px, 100%); margin: 0 auto; }
+  .hero-banner img { display: block; width: 100%; height: auto; mix-blend-mode: screen; }
   header.hero h1 {
-    /* 字标横幅下方的标题（2026-11-07）：横幅是主角，标语作缩小标题。 */
-    font-family: var(--font-display);
-    font-weight: 700;
-    font-size: clamp(1.4rem, 2.4vw, 1.9rem);
-    line-height: 1.3;
-    letter-spacing: 0;
-    color: var(--ink);
-    text-align: center;
-    margin: 20px 0 34px;
+    font-family: var(--font-display); font-weight: 600;
+    font-size: clamp(1.7rem, 2.7vw, 2.4rem); line-height: 1.14; letter-spacing: -0.02em;
+    color: var(--ink); margin: 26px auto 16px; max-width: 24ch;
   }
-  /* 首屏字标横幅（DeepFluxNov2026.webp，2026-11-07 新增）：发光字标
-     画在近黑画布上 —— 用 screen 混合让黑色沉入页面背景、只叠加发光
-     部分。原先的旋转球形徽标移到了页面底部（见下方 section.closing）。 */
-  header.hero .hero-banner {
-    display: block;
-    width: min(880px, 100%);
-    margin: 0 auto;
+  .hero-lead {
+    font-size: clamp(1.02rem, 1.35vw, 1.18rem); line-height: 1.62; color: var(--muted);
+    max-width: 47rem; margin: 0 auto;
   }
-  header.hero .hero-banner img {
-    display: block;
-    width: 100%;
-    height: auto;
-    mix-blend-mode: screen;
+  .hero-note { margin-top: 12px; font-size: 0.92rem; color: var(--faint); }
+  .hero-note a {
+    color: var(--cyan); text-decoration: underline; text-underline-offset: 3px;
+    text-decoration-color: rgba(91, 200, 245, 0.45);
   }
+  .hero-note a:hover, .hero-note a:focus-visible { color: var(--ink); }
 
-  /* 页底收尾徽标：原先位于首屏的旋转徽标（2026-11-07 移至页底）。 */
-  section.closing { display: flex; justify-content: center; padding: 88px 0 0; }
-  .banner-glow {
-    position: relative;
-    display: block;
-    /* Logo mark cropped tight to its artwork (DeepFlux-rot.webp —
-       rotated 90° CW in the file): halved from the previous 520px width
-       (owner decision 2026-11-06) — the ~16% transparent padding is gone,
-       so this is the mark's VISUAL width. */
-    width: min(260px, 100%);
-    margin: 0 auto;
-  }
-  .banner-glow::before {
-    content: "";
-    position: absolute;
-    inset: -14%;
-    background: radial-gradient(58% 58% at 40% 50%, rgba(79, 125, 249, 0.22), transparent 70%),
-                radial-gradient(52% 56% at 68% 46%, rgba(139, 92, 246, 0.18), transparent 70%);
-    filter: blur(22px);
-  }
-  img.banner {
-    position: relative;
-    width: 100%;
-    height: auto;
-    display: block;
-    margin: 0 auto;
-  }
-  .hero-copy { margin: 14px auto 0; }
-  .hero-copy p {
-    font-size: 1.05rem;
-    line-height: 1.75;
-    color: var(--muted);
-    letter-spacing: 0.01em;
-  }
-  .hero-copy .v-note { margin-top: 6px; font-size: 0.95rem; }
-  .hero-copy a.v-link {
-    color: var(--cyan);
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
-  .hero-copy a.v-link:hover, .hero-copy a.v-link:focus-visible { color: var(--ink); }
-
-  section.cta { text-align: center; padding: 30px 0 0; }
-  .cta-row { display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; }
+  section.cta { text-align: center; padding: 28px 0 0; }
+  .cta-row { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; }
   p.meta-row {
-    margin-top: 18px;
-    font-size: 0.82rem;
-    letter-spacing: 0.06em;
-    color: var(--faint);
+    margin-top: 18px; font-size: 0.875rem; letter-spacing: 0.02em; color: var(--faint);
   }
-  p.meta-row .live { color: var(--faint); }
-  p.meta-row .live:not([hidden])::before { content: " · "; color: var(--ghost); }
-  p.live .dot {
-    display: inline-block;
-    width: 7px; height: 7px; border-radius: 50%;
-    background: var(--green);
-    box-shadow: 0 0 10px 1px rgba(74, 222, 128, 0.55);
-    margin-right: 7px;
-    vertical-align: 1px;
+  p.meta-row .live:not([hidden])::before { content: " · "; color: var(--faint); }
+  p.live .dot, p.meta-row .live .dot {
+    display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--green); box-shadow: 0 0 10px 1px rgba(74, 222, 128, 0.55);
+    margin-right: 6px; vertical-align: 1px;
   }
 
-  /* ---- 示例提问（点击复制） ---- */
+  /* ---- Try-asking prompts (click to copy) ---- */
   .prompt-row {
-    margin-top: 18px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-wrap: wrap;
-    gap: 8px 10px;
+    margin-top: 20px; display: flex; align-items: center; justify-content: center;
+    flex-wrap: wrap; gap: 8px 8px;
   }
   .prompt-row .try-lbl {
-    font-size: 0.66rem;
-    letter-spacing: 0.12em;
-    color: var(--ghost);
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.12em;
+    text-transform: uppercase; color: var(--faint); margin-right: 4px;
   }
   button.prompt {
-    appearance: none;
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    padding: 7px 14px;
-    font-family: var(--font-body);
-    font-size: 0.78rem;
-    line-height: 1.5;
-    color: var(--faint);
-    cursor: pointer;
-    transition: color 0.2s, border-color 0.2s, background 0.2s;
+    appearance: none; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line);
+    border-radius: 999px; padding: 7px 14px; font-family: var(--font-body);
+    font-size: 0.875rem; line-height: 1.4; color: var(--muted); cursor: pointer;
+    transition: color 0.15s var(--ease), border-color 0.15s var(--ease), background 0.15s var(--ease);
   }
   button.prompt:hover, button.prompt:focus-visible {
-    color: var(--ink);
-    border-color: rgba(255, 255, 255, 0.28);
-    background: rgba(255, 255, 255, 0.06);
+    color: var(--ink); border-color: var(--line-2); background: rgba(255, 255, 255, 0.06);
   }
 
-  /* ---- 首屏应用窗口（真实截图；标题栏为装饰性外框） ---- */
+  /* ---- Real-capture window frame ---- */
+  .showcase { margin: clamp(36px, 5vw, 54px) auto 0; position: relative; }
+  .showcase::before {
+    content: ""; position: absolute; z-index: -1; inset: 6% 5% -4% 5%;
+    background: radial-gradient(58% 58% at 50% 46%, rgba(79, 125, 249, 0.20), rgba(139, 92, 246, 0.10) 56%, transparent 78%);
+    filter: blur(44px); pointer-events: none;
+  }
   .shot {
-    margin: 44px auto 0;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 18px;
-    background: linear-gradient(180deg, rgba(255,255,255,0.035), rgba(255,255,255,0.012));
-    box-shadow: 0 34px 90px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.02) inset;
-    overflow: hidden;
-    text-align: left;
+    border: 1px solid rgba(255, 255, 255, 0.11); border-radius: 16px;
+    background: rgba(9, 11, 18, 0.72);
+    box-shadow: 0 40px 90px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(0, 0, 0, 0.45);
+    overflow: hidden; text-align: left;
   }
   .shot-titlebar {
-    display: flex; align-items: center; gap: 8px;
-    padding: 11px 16px;
-    border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+    border-bottom: 1px solid var(--line); background: rgba(255, 255, 255, 0.02);
   }
-  .shot-titlebar .dot { width: 10px; height: 10px; border-radius: 50%; background: rgba(255,255,255,0.14); }
+  .shot-titlebar .dot { width: 9px; height: 9px; border-radius: 50%; background: rgba(255, 255, 255, 0.14); }
   .shot-titlebar .title {
-    flex: 1; text-align: center;
-    font-size: 0.74rem; letter-spacing: 0.14em;
-    color: var(--ghost);
+    flex: 1; text-align: center; font-family: var(--font-mono); font-size: 0.75rem;
+    letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint);
   }
   .shot-capture { display: block; width: 100%; height: auto; }
-  .shot-caption {
-    margin: 16px auto 0;
-    max-width: 660px;
-    text-align: center;
-    font-size: 0.8rem;
-    line-height: 1.7;
-    color: var(--ghost);
+  .showcase--flush { margin-top: 0; }
+  #command, #room, #health { scroll-margin-top: 84px; }
+  figure.showcase figcaption {
+    display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 4px 12px;
+    margin-top: 16px; font-size: 0.875rem; line-height: 1.6; color: var(--faint); text-align: center;
+  }
+  .cap-tag {
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--faint);
   }
 
-  /* ---- 区块 ---- */
-  section.block { padding: 64px 0 0; scroll-margin-top: 84px; }
-  .section-head { text-align: center; margin-bottom: 40px; }
-  .section-head .kicker {
-    font-size: 0.76rem;
-    letter-spacing: 0.14em;
-    color: var(--ghost);
-    margin-bottom: 12px;
+  /* ---- By the numbers ---- */
+  .stats {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    margin-top: clamp(46px, 6vw, 76px);
+    border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
   }
-  .section-head h2 {
-    font-family: var(--font-display);
-    font-size: clamp(1.5rem, 3.2vw, 2.1rem);
-    font-weight: 600;
-    letter-spacing: 0.01em;
-    background: var(--grad);
-    -webkit-background-clip: text;
-            background-clip: text;
-    -webkit-text-fill-color: transparent;
-    color: transparent;
+  .stat { padding: 26px 20px 24px; border-left: 1px solid var(--line); }
+  .stat:first-child { border-left: 0; padding-left: 0; }
+  .stat .n {
+    display: block; font-family: var(--font-display); font-weight: 600;
+    font-size: clamp(1.7rem, 2.5vw, 2.3rem); line-height: 1; letter-spacing: -0.02em;
+    color: var(--ink); font-variant-numeric: tabular-nums;
+  }
+  .stat .l {
+    display: block; margin-top: 10px; font-size: 0.75rem; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--faint); line-height: 1.5;
   }
 
-  /* ---- 认识智能体 ---- */
-  .agent-grid {
-    display: grid;
-    grid-template-columns: 1.02fr 1fr;
-    gap: 44px;
-    align-items: center;
+  /* ---- Chapter structure: editorial index column + content ---- */
+  section.chapter { padding-top: clamp(78px, 10vw, 132px); scroll-margin-top: 76px; }
+  .section-head {
+    display: grid; grid-template-columns: clamp(44px, 6vw, 90px) minmax(0, 1fr);
+    margin-bottom: clamp(28px, 4vw, 46px);
   }
-  /* 网格内的截图不需要首屏截图的上边距 */
-  .agent-grid .shot { margin-top: 0; }
-  ul.agent-points { list-style: none; display: flex; flex-direction: column; gap: 13px; }
-  ul.agent-points li {
-    position: relative;
-    padding-left: 26px;
-    font-size: 0.92rem;
-    line-height: 1.65;
-    color: var(--faint);
+  .section-index {
+    font-family: var(--font-mono); font-size: 0.8rem; letter-spacing: 0.1em;
+    color: var(--faint); padding-top: 5px;
   }
-  ul.agent-points li::before {
-    content: "✦";
-    position: absolute; left: 2px; top: 0;
-    color: var(--cyan);
-    font-size: 0.85rem;
-    text-shadow: 0 0 10px rgba(91, 200, 245, 0.6);
+  .kicker {
+    display: flex; align-items: center; gap: 10px;
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.16em;
+    text-transform: uppercase; color: var(--faint); margin-bottom: 14px;
   }
-  ul.agent-points li b { color: var(--muted); font-weight: 600; }
+  .kicker::before { content: ""; width: 22px; height: 1px; background: var(--grad); flex-shrink: 0; }
+  section.chapter h2 {
+    font-family: var(--font-display); font-weight: 600;
+    font-size: clamp(1.75rem, 3.2vw, 2.7rem); line-height: 1.1; letter-spacing: -0.022em;
+    max-width: 30ch; color: var(--ink);
+  }
+  .lede {
+    margin-top: 18px; font-size: clamp(1rem, 1.25vw, 1.12rem); line-height: 1.62;
+    color: var(--muted); max-width: 64ch;
+  }
 
-  /* ---- 功能 bento ---- */
-  .bento {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 14px;
+  /* ---- Feature cards ---- */
+  .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .cards--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .card {
+    position: relative; padding: clamp(20px, 1.9vw, 26px);
+    border: 1px solid var(--line); border-radius: 16px; background: var(--card);
+    transition: border-color 0.2s var(--ease), transform 0.2s var(--ease), background 0.25s var(--ease);
+    isolation: isolate;
   }
-  .tile {
-    position: relative;
-    padding: 22px 20px 20px;
-    border: 1px solid var(--line);
-    border-radius: 16px;
+  .card::before {
+    content: ""; position: absolute; top: 0; left: 12%; right: 12%; height: 1px;
+    background: var(--grad); opacity: 0; transition: opacity 0.25s var(--ease);
+  }
+  .card:hover, .card:focus-within {
+    transform: translateY(-2px); border-color: rgba(139, 92, 246, 0.34);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.022));
+  }
+  .card:hover::before, .card:focus-within::before { opacity: 0.85; }
+  .ico {
+    width: 38px; height: 38px; display: grid; place-items: center; border-radius: 11px;
+    border: 1px solid rgba(91, 200, 245, 0.24); color: var(--cyan);
+    background: linear-gradient(135deg, rgba(91, 200, 245, 0.12), rgba(139, 92, 246, 0.14));
+    margin-bottom: 16px;
+  }
+  .ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .card h3 {
+    font-family: var(--font-display); font-size: 1.04rem; font-weight: 600;
+    letter-spacing: -0.005em; margin-bottom: 8px; color: var(--ink);
+  }
+  .card p { font-size: 0.93rem; line-height: 1.62; color: var(--muted); }
+  .card p b, .card p strong { color: var(--ink); font-weight: 600; }
+  .card p code, .lede code, .spec code {
+    font-family: var(--font-mono); font-size: 0.86em; color: #cbd5ea;
+    background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 5px; padding: 1px 5px;
+  }
+  .tag {
+    display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.04em;
+    color: var(--ink); border: 1px solid rgba(139, 92, 246, 0.42);
+    background: rgba(139, 92, 246, 0.12); vertical-align: middle;
+  }
+
+  /* ---- Workspace overview grid ---- */
+  .workspace-grid { list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  a.workspace {
+    display: flex; flex-direction: column; height: 100%; min-height: 206px; padding: 22px;
+    border: 1px solid var(--line); border-radius: 16px; background: var(--card);
+    text-decoration: none; color: inherit; position: relative; isolation: isolate;
+    transition: border-color 0.2s var(--ease), transform 0.2s var(--ease), background 0.25s var(--ease);
+  }
+  a.workspace::before {
+    content: ""; position: absolute; top: 0; left: 14%; right: 14%; height: 1px;
+    background: var(--grad); opacity: 0; transition: opacity 0.25s var(--ease);
+  }
+  a.workspace:hover, a.workspace:focus-visible {
+    transform: translateY(-2px); border-color: rgba(139, 92, 246, 0.34);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.022));
+  }
+  a.workspace:hover::before, a.workspace:focus-visible::before { opacity: 0.85; }
+  .ws-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  .ws-head .ico { margin-bottom: 0; width: 34px; height: 34px; border-radius: 10px; }
+  .ws-idx { font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.08em; color: var(--faint); }
+  a.workspace h3 {
+    font-family: var(--font-display); font-size: 1.08rem; font-weight: 600;
+    display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;
+  }
+  a.workspace p { font-size: 0.875rem; line-height: 1.58; color: var(--muted); flex: 1; }
+  .ws-foot {
+    display: flex; align-items: center; gap: 6px; margin-top: 16px;
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--faint);
+  }
+  a.workspace:hover .ws-foot { color: var(--cyan); }
+  .ws-foot svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  a.workspace--cta {
+    border-color: rgba(139, 92, 246, 0.36);
+    background: linear-gradient(155deg, rgba(91, 200, 245, 0.10), rgba(139, 92, 246, 0.13) 60%, rgba(180, 75, 240, 0.08));
+  }
+
+  /* ---- "New in 10.1" band ---- */
+  .new-band {
+    display: flex; align-items: center; gap: 12px 18px; flex-wrap: wrap;
+    margin-bottom: 16px; padding: 14px 18px;
+    border: 1px solid rgba(139, 92, 246, 0.26); border-radius: 14px;
+    background: linear-gradient(90deg, rgba(91, 200, 245, 0.06), rgba(139, 92, 246, 0.085) 55%, rgba(180, 75, 240, 0.05));
+  }
+  .new-tag {
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--ink); padding: 5px 10px; border-radius: 8px;
+    background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.14); white-space: nowrap;
+  }
+  .new-list { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 8px; }
+  .new-list li {
+    font-size: 0.82rem; color: var(--muted); padding: 3px 10px;
+    border: 1px solid var(--line); border-radius: 999px; background: rgba(5, 6, 10, 0.35); white-space: nowrap;
+  }
+
+  /* ---- Toolbox (the agent's 100 tools) ---- */
+  .toolbox {
+    margin-top: 14px; border: 1px solid var(--line); border-radius: 16px;
+    background: rgba(255, 255, 255, 0.022); overflow: hidden;
+  }
+  details.tools > summary {
+    list-style: none; cursor: pointer; display: flex; align-items: center; gap: 14px;
+    padding: 18px 22px; font-family: var(--font-display); font-size: 1rem; font-weight: 600;
+    color: var(--ink);
+  }
+  details.tools > summary::-webkit-details-marker { display: none; }
+  details.tools > summary:hover { background: rgba(255, 255, 255, 0.025); }
+  .tools-arrow {
+    width: 16px; height: 16px; flex-shrink: 0; fill: none; stroke: var(--faint);
+    stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+    transition: transform 0.2s var(--ease);
+  }
+  details.tools[open] .tools-arrow { transform: rotate(90deg); }
+  .tools-sub { margin-left: auto; font-family: var(--font-body); font-weight: 400; font-size: 0.84rem; color: var(--faint); text-align: right; }
+  .tools-body { padding: 0 22px 24px; border-top: 1px solid var(--line); }
+  .tool-filter { display: flex; align-items: center; gap: 12px; margin: 18px 0 4px; flex-wrap: wrap; }
+  .tool-search {
+    flex: 1; min-width: 200px; appearance: none;
+    background: rgba(5, 6, 10, 0.6); border: 1px solid var(--line-2); border-radius: 10px;
+    color: var(--ink); font-family: var(--font-body); font-size: 0.92rem; padding: 10px 14px;
+  }
+  .tool-search::placeholder { color: var(--faint); }
+  .tool-count { font-family: var(--font-mono); font-size: 0.78rem; color: var(--faint); white-space: nowrap; }
+  .tool-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 32px; margin-top: 16px; }
+  .tool-group h4 {
+    font-family: var(--font-mono); font-size: 0.75rem; font-weight: 500; letter-spacing: 0.12em;
+    text-transform: uppercase; color: var(--faint); margin-bottom: 10px;
+  }
+  .tool-group h4 span { color: var(--faint); margin-left: 6px; }
+  .tool-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+  .tool-chips li[hidden], .tool-group[hidden], .tool-empty[hidden] { display: none; }
+  .tool-chips code {
+    font-family: var(--font-mono); font-size: 0.78rem; color: #b9c3d6;
+    background: rgba(255, 255, 255, 0.035); border: 1px solid rgba(255, 255, 255, 0.06);
+    padding: 3px 8px; border-radius: 6px; white-space: nowrap;
+  }
+  .tool-empty { margin-top: 16px; font-size: 0.92rem; color: var(--muted); }
+
+  /* ---- Complete feature index ---- */
+  /* Balanced columns: the groups differ in length, so let the browser even
+     them out instead of stretching every card to the tallest in its row. */
+  .index-grid { columns: 3; column-gap: 14px; }
+  .index-col, .index-note {
+    display: inline-block; width: 100%; vertical-align: top;
+    break-inside: avoid; -webkit-column-break-inside: avoid;
+    margin: 0 0 14px;
+  }
+  .index-col {
+    padding: 22px; border: 1px solid var(--line); border-radius: 16px; background: var(--card);
+  }
+  .index-col h3 {
+    font-family: var(--font-display); font-size: 1rem; font-weight: 600;
+    display: flex; align-items: center; gap: 10px; margin-bottom: 14px;
+  }
+  .index-col h3 .ico { width: 30px; height: 30px; border-radius: 9px; margin: 0; }
+  .index-col h3 .ico svg { width: 17px; height: 17px; }
+  .index-col ul { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+  .index-col li {
+    position: relative; padding-left: 16px; font-size: 0.875rem; line-height: 1.5; color: var(--muted);
+  }
+  .index-col li::before {
+    content: ""; position: absolute; left: 2px; top: 0.55em; width: 5px; height: 5px;
+    border-radius: 50%; background: rgba(91, 200, 245, 0.72);
+  }
+  .index-col li b { color: var(--ink); font-weight: 600; }
+  .index-col li code {
+    font-family: var(--font-mono); font-size: 0.92em; color: #cbd5ea;
+  }
+  .index-note {
+    padding: 22px; border: 1px solid rgba(139, 92, 246, 0.28); border-radius: 16px;
+    background: linear-gradient(155deg, rgba(91, 200, 245, 0.08), rgba(139, 92, 246, 0.11) 60%, rgba(180, 75, 240, 0.06));
+  }
+  .index-note p { margin-bottom: 14px; }
+  .index-note p { font-size: 0.9rem; line-height: 1.6; color: var(--muted); }
+  .index-note a {
+    display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-mono);
+    font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink);
+    text-decoration: none; border-bottom: 1px solid rgba(139, 92, 246, 0.55);
+    padding: 6px 2px; margin: -6px 0; align-self: flex-start;
+  }
+  .index-note a:hover, .index-note a:focus-visible { color: var(--cyan); border-color: var(--cyan); }
+  .index-note a svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ---- Spec sheet (under the hood) ---- */
+  .spec { border-top: 1px solid var(--line); }
+  .spec-row {
+    display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 24px;
+    padding: 18px 0; border-bottom: 1px solid var(--line);
+  }
+  .spec-row dt {
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.12em;
+    text-transform: uppercase; color: var(--faint); padding-top: 3px;
+  }
+  .spec-row dd { font-size: 0.95rem; line-height: 1.62; color: var(--muted); max-width: 80ch; }
+  .spec-row dd b { color: var(--ink); font-weight: 600; }
+
+  /* ---- Android companion ---- */
+  .android-panel {
+    display: grid; grid-template-columns: 1.05fr 0.95fr; gap: clamp(24px, 4vw, 48px);
+    padding: clamp(22px, 3vw, 36px); border: 1px solid var(--line); border-radius: 18px;
     background: var(--card);
-    overflow: hidden;
-    transition: transform 0.22s ease, border-color 0.25s ease, background 0.25s ease;
   }
-  .tile::before {
-    content: "";
-    position: absolute;
-    top: 0; left: 10%; right: 10%;
-    height: 1px;
-    background: var(--grad);
-    opacity: 0;
-    transition: opacity 0.3s ease;
+  .android-panel h2 {
+    font-family: var(--font-display); font-weight: 600;
+    font-size: clamp(1.55rem, 2.5vw, 2.1rem); line-height: 1.12; letter-spacing: -0.02em;
   }
-  .tile:hover, .tile:focus-within {
-    transform: translateY(-3px);
-    border-color: rgba(139, 92, 246, 0.35);
-    background: rgba(255, 255, 255, 0.04);
+  .android-panel .lede { margin-top: 14px; }
+  .fact-list { list-style: none; display: flex; flex-direction: column; gap: 12px; align-self: center; }
+  .fact-list li {
+    display: flex; gap: 12px; align-items: flex-start;
+    font-size: 0.925rem; line-height: 1.55; color: var(--muted);
   }
-  .tile:hover::before, .tile:focus-within::before { opacity: 0.9; }
-  .tile .icon {
-    width: 40px; height: 40px;
-    display: flex; align-items: center; justify-content: center;
-    border-radius: 11px;
-    border: 1px solid rgba(139, 92, 246, 0.40);
-    background: linear-gradient(135deg, rgba(91, 200, 245, 0.13), rgba(139, 92, 246, 0.17));
-    margin-bottom: 14px;
+  .fact-list li .tick {
+    flex-shrink: 0; width: 20px; height: 20px; margin-top: 2px; border-radius: 50%;
+    display: grid; place-items: center; color: var(--cyan);
+    border: 1px solid rgba(91, 200, 245, 0.32); background: rgba(91, 200, 245, 0.08);
   }
-  .tile h3 {
-    font-family: var(--font-display);
-    font-size: 0.95rem;
-    font-weight: 600;
-    letter-spacing: 0.01em;
-    margin-bottom: 6px;
-  }
-  .tile p { font-size: 0.875rem; line-height: 1.65; color: var(--faint); }
+  .fact-list li .tick svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .fact-list li b { color: var(--ink); font-weight: 600; }
 
-  /* ---- 安装标签页 ---- */
-  .tabs {
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 18px;
-    background: var(--card);
-    overflow: hidden;
+  /* ---- Install ---- */
+  .note {
+    display: flex; gap: 12px; align-items: flex-start;
+    padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px;
+    background: rgba(255, 255, 255, 0.022);
+    font-size: 0.9rem; line-height: 1.6; color: var(--muted); margin-bottom: 16px;
   }
-  .tablist {
-    display: flex;
-    border-bottom: 1px solid var(--line);
-  }
+  .note svg { flex-shrink: 0; margin-top: 3px; width: 16px; height: 16px; fill: none; stroke: var(--cyan); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .note b { color: var(--ink); font-weight: 600; }
+  .tabs { border: 1px solid rgba(255, 255, 255, 0.11); border-radius: 18px; background: var(--card); overflow: hidden; }
+  .tablist { display: flex; border-bottom: 1px solid var(--line); }
   .tab {
-    flex: 1;
-    appearance: none; background: none; border: none;
-    padding: 15px 10px 13px;
-    font-family: var(--font-display);
-    font-size: 0.92rem; font-weight: 600; letter-spacing: 0.03em;
-    color: var(--faint);
-    cursor: pointer;
-    position: relative;
-    transition: color 0.2s ease, background 0.2s ease;
+    flex: 1; appearance: none; background: none; border: none; padding: 15px 10px 13px;
+    font-family: var(--font-display); font-size: 0.95rem; font-weight: 600; letter-spacing: 0.02em;
+    color: var(--faint); cursor: pointer; position: relative;
+    transition: color 0.18s var(--ease), background 0.18s var(--ease);
   }
   .tab + .tab { border-left: 1px solid var(--line); }
   .tab:hover { color: var(--ink); background: rgba(255, 255, 255, 0.02); }
   .tab[aria-selected="true"] { color: var(--ink); }
   .tab[aria-selected="true"]::after {
-    content: "";
-    position: absolute; left: 14%; right: 14%; bottom: -1px;
-    height: 2px;
-    background: var(--grad);
-    border-radius: 2px;
+    content: ""; position: absolute; left: 14%; right: 14%; bottom: -1px; height: 2px;
+    background: var(--grad); border-radius: 2px;
   }
-  .tab small { display: block; font-family: var(--font-body); font-weight: 500; font-size: 0.68rem; letter-spacing: 0.06em; color: var(--ghost); margin-top: 2px; }
+  .tab small { display: block; font-family: var(--font-body); font-weight: 500; font-size: 0.75rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); margin-top: 3px; }
   .tabpanel { padding: 28px 30px 26px; }
   .tabpanel[hidden] { display: none; }
-  .panel-head {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 20px; flex-wrap: wrap;
-    margin-bottom: 20px;
-  }
-  .panel-title { font-family: var(--font-display); font-size: 1.05rem; font-weight: 600; }
-  .panel-sub { font-size: 0.8rem; color: var(--faint); margin-top: 3px; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; margin-bottom: 20px; }
+  .panel-title { font-family: var(--font-display); font-size: 1.1rem; font-weight: 600; }
+  .panel-sub { font-size: 0.875rem; color: var(--faint); margin-top: 4px; }
   ol.steps { list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: 12px; margin-bottom: 20px; }
   ol.steps li {
-    counter-increment: step;
-    position: relative;
-    padding-left: 44px;
-    font-size: 0.88rem;
-    line-height: 1.7;
-    color: var(--faint);
+    counter-increment: step; position: relative; padding-left: 44px;
+    font-size: 0.92rem; line-height: 1.6; color: var(--muted);
   }
   ol.steps li::before {
-    content: counter(step);
-    position: absolute; left: 0; top: 1px;
-    width: 28px; height: 28px;
-    display: flex; align-items: center; justify-content: center;
-    border-radius: 50%;
-    border: 1px solid rgba(139, 92, 246, 0.45);
+    content: counter(step); position: absolute; left: 0; top: 1px;
+    width: 28px; height: 28px; display: flex; align-items: center; justify-content: center;
+    border-radius: 50%; border: 1px solid rgba(139, 92, 246, 0.45);
     background: linear-gradient(135deg, rgba(91, 200, 245, 0.10), rgba(139, 92, 246, 0.14));
-    font-family: var(--font-display);
-    font-size: 0.8rem; font-weight: 600;
-    color: var(--muted);
+    font-family: var(--font-display); font-size: 0.8rem; font-weight: 600; color: var(--muted);
   }
-  ol.steps b, .note b { color: var(--muted); font-weight: 600; }
-  .note {
-    display: flex; gap: 12px; align-items: flex-start;
-    padding: 13px 16px;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 12px;
-    background: rgba(255, 255, 255, 0.02);
-    font-size: 0.8rem; line-height: 1.65; color: var(--faint);
-    margin-bottom: 16px;
-  }
-  .note svg { flex-shrink: 0; margin-top: 2px; }
-  .checksum { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .checksum .lbl { font-size: 0.72rem; letter-spacing: 0.1em; color: var(--ghost); }
-  .checksum code {
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
-    color: var(--faint);
-    word-break: break-all;
-    flex: 1;
-    min-width: 200px;
-    line-height: 1.7;
-  }
-  .checksum .copy {
-    appearance: none;
-    border: 1px solid var(--line);
-    background: rgba(255, 255, 255, 0.03);
-    color: var(--muted);
-    border-radius: 999px;
-    padding: 5px 14px;
-    font-size: 0.74rem;
-    font-family: var(--font-display);
-    letter-spacing: 0.05em;
-    cursor: pointer;
-    transition: color 0.2s, border-color 0.2s;
-  }
-  .checksum .copy:hover, .checksum .copy:focus-visible { color: var(--ink); border-color: rgba(255, 255, 255, 0.3); }
-
-  /* 可折叠校验和 —— 需要验证时才展开。 */
+  ol.steps b { color: var(--ink); font-weight: 600; }
   details.verify summary {
-    list-style: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 7px 0;
-    font-size: 0.72rem;
-    letter-spacing: 0.1em;
-    color: var(--ghost);
-    cursor: pointer;
-    transition: color 0.2s;
+    list-style: none; display: inline-flex; align-items: center; gap: 6px; padding: 7px 0;
+    font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--faint); cursor: pointer; transition: color 0.15s var(--ease);
   }
   details.verify summary::-webkit-details-marker { display: none; }
-  details.verify summary::before { content: "\25B8"; font-size: 0.68rem; transition: transform 0.2s ease; }
+  details.verify summary::before { content: "\25B8"; font-size: 0.72rem; transition: transform 0.2s var(--ease); }
   details.verify[open] summary::before { transform: rotate(90deg); }
   details.verify summary:hover, details.verify summary:focus-visible { color: var(--ink); }
   details.verify .checksum { margin-top: 10px; }
-
-  /* ---- 信任支柱 ---- */
-  .pillars {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 14px;
+  .checksum { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .checksum .lbl { font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
+  .checksum code {
+    font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); word-break: break-all;
+    flex: 1; min-width: 200px; line-height: 1.7;
   }
+  .checksum .copy {
+    appearance: none; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.03);
+    color: var(--muted); border-radius: 999px; padding: 5px 14px; font-size: 0.78rem;
+    font-family: var(--font-display); letter-spacing: 0.04em; cursor: pointer;
+    transition: color 0.15s var(--ease), border-color 0.15s var(--ease);
+  }
+  .checksum .copy:hover, .checksum .copy:focus-visible { color: var(--ink); border-color: var(--line-2); }
+
+  /* ---- Privacy pillars ---- */
+  .pillars { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
   .pillar {
-    display: flex;
-    gap: 16px;
-    align-items: flex-start;
-    padding: 22px;
-    border: 1px solid var(--line);
-    border-radius: 16px;
-    background: var(--card);
+    display: flex; flex-direction: column; gap: 14px; padding: 22px;
+    border: 1px solid var(--line); border-radius: 16px; background: var(--card);
   }
   .pillar .mark {
-    width: 38px; height: 38px; flex-shrink: 0;
-    display: flex; align-items: center; justify-content: center;
-    border-radius: 50%;
-    border: 1px solid rgba(91, 200, 245, 0.30);
-    background: rgba(91, 200, 245, 0.07);
+    width: 36px; height: 36px; flex-shrink: 0; display: grid; place-items: center;
+    border-radius: 50%; border: 1px solid rgba(91, 200, 245, 0.30); background: rgba(91, 200, 245, 0.07);
+    color: var(--cyan);
   }
-  .pillar h3 {
-    font-family: var(--font-display);
-    font-size: 0.92rem;
-    font-weight: 600;
-    margin-bottom: 5px;
-  }
-  .pillar p { font-size: 0.82rem; line-height: 1.65; color: var(--faint); }
+  .pillar .mark svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .pillar h3 { font-family: var(--font-display); font-size: 0.98rem; font-weight: 600; margin-bottom: 6px; }
+  .pillar p { font-size: 0.875rem; line-height: 1.6; color: var(--muted); }
+  .pillar p a { color: var(--cyan); text-underline-offset: 3px; }
 
-  /* ---- 页脚 ---- */
-  footer.social {
-    margin-top: 84px;
-    padding: 34px 24px 56px;
-    border-top: 1px solid var(--line);
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 22px;
+  /* ---- Closing mark ---- */
+  section.closing { display: flex; justify-content: center; padding: clamp(72px, 9vw, 112px) 0 0; }
+  .banner-glow { position: relative; display: block; width: min(230px, 60%); margin: 0 auto; }
+  .banner-glow::before {
+    content: ""; position: absolute; inset: -14%;
+    background: radial-gradient(58% 58% at 40% 50%, rgba(79, 125, 249, 0.22), transparent 70%),
+                radial-gradient(52% 56% at 68% 46%, rgba(139, 92, 246, 0.18), transparent 70%);
+    filter: blur(22px);
   }
+  img.banner { position: relative; width: 100%; height: auto; display: block; margin: 0 auto; }
+
+  /* ---- Footer ---- */
+  footer.social {
+    margin-top: clamp(56px, 7vw, 84px);
+    padding: 32px 24px 54px; border-top: 1px solid var(--line); width: 100%;
+    display: flex; flex-direction: column; align-items: center; gap: 22px;
+  }
+  .kin-row {
+    display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 14px;
+    font-size: 0.82rem; color: var(--faint);
+  }
+  .kin-label { font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); }
+  .kin-sep { width: 3px; height: 3px; border-radius: 50%; background: rgba(238, 244, 255, 0.25); }
+  a.kin-link { color: var(--faint); text-decoration: none; white-space: nowrap; padding: 5px 2px; transition: color 0.15s; }
+  a.kin-link b { font-weight: 600; color: var(--muted); }
+  a.kin-link:hover, a.kin-link:focus-visible,
+  a.kin-link:hover b, a.kin-link:focus-visible b { color: var(--ink); }
   footer.social .icons { display: flex; justify-content: center; gap: 14px; }
   footer.social a.icon {
-    display: block;
-    width: 44px; height: 44px;
-    border-radius: 12px;
-    overflow: hidden;
-    border: 1px solid var(--line);
-    background: rgba(255, 255, 255, 0.02);
-    transition: transform 0.22s ease, border-color 0.25s ease;
+    display: block; width: 44px; height: 44px; border-radius: 12px; overflow: hidden;
+    border: 1px solid var(--line); background: rgba(255, 255, 255, 0.02);
+    transition: transform 0.18s var(--ease), border-color 0.2s var(--ease);
   }
-  footer.social a.icon:hover,
-  footer.social a.icon:focus-visible {
-    transform: translateY(-3px);
-    border-color: rgba(255, 255, 255, 0.4);
-  }
+  footer.social a.icon:hover, footer.social a.icon:focus-visible { transform: translateY(-2px); border-color: var(--line-2); }
   footer.social img { width: 100%; height: 100%; display: block; }
-  footer.social .fineprint {
-    font-size: 0.75rem;
-    letter-spacing: 0.08em;
-    color: var(--ghost);
-    text-align: center;
-  }
-  /* “Listed on Worth a Tap” 徽章（228x56）—— 比 44px 的图标块宽得多，
-     单独占一行放在图标下方。图片是 worthatap.com 徽章的本地副本：
-     页面不加载任何第三方资源。 */
-  footer.social a.listed {
-    display: block;
-    width: 228px;
-    max-width: 100%;
-    transition: transform 0.22s ease;
-  }
-  footer.social a.listed:hover,
-  footer.social a.listed:focus-visible { transform: translateY(-3px); }
+  footer.social a.listed { display: block; width: 228px; max-width: 100%; transition: transform 0.18s var(--ease); }
+  footer.social a.listed:hover, footer.social a.listed:focus-visible { transform: translateY(-2px); }
   footer.social a.listed img { height: auto; aspect-ratio: 228 / 56; }
+  footer.social .fineprint { font-size: 0.82rem; letter-spacing: 0.03em; color: var(--faint); text-align: center; }
+  footer.social .fineprint a { color: inherit; }
+  footer.social .fineprint a:hover, footer.social .fineprint a:focus-visible { color: var(--ink); }
 
+  /* ---- Responsive ---- */
+  @media (max-width: 1080px) {
+    .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .workspace-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .pillars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .index-grid { columns: 2; }
+    .spec-row { grid-template-columns: 150px minmax(0, 1fr); gap: 18px; }
+  }
   @media (max-width: 960px) {
-    .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .pillars { grid-template-columns: minmax(0, 1fr); }
-    .agent-grid { grid-template-columns: minmax(0, 1fr); gap: 34px; }
+    .nav-links li.hide-mobile { display: none; }
+    .android-panel { grid-template-columns: minmax(0, 1fr); }
+    .fact-list { align-self: start; }
+  }
+  @media (max-width: 760px) {
+    .nav-links li.nav-optional { display: none; }
+    .nav-links { gap: 0; }
+    a.navlink { padding: 8px 8px; }
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .stat { padding: 18px 16px 16px; border-left: 1px solid var(--line); }
+    .stat:nth-child(odd) { border-left: 0; padding-left: 0; }
+    .stat:nth-child(n+3) { border-top: 1px solid var(--line); }
+    .stat:last-child { grid-column: 1 / -1; }
+    .section-head { grid-template-columns: minmax(0, 1fr); }
+    .section-index { padding-top: 0; margin-bottom: 8px; }
+    .tool-groups { grid-template-columns: minmax(0, 1fr); }
+    .spec-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .panel-head { flex-direction: column; align-items: flex-start; }
   }
-  @media (max-width: 640px) {
-    nav.top ul li.hide-mobile { display: none; }
-    nav.top ul { gap: 12px; }
-    /* "下载 Windows 版" 在 390px 下与品牌并列太宽 ——
-       折叠为仅图标按钮（aria-label 保证可访问性）。 */
+  @media (max-width: 660px) {
+    /* the top bar is not sticky on phones: more room for the page, and its
+       controls (language, Download) stay one short scroll away at the top. */
+    .topbar { position: static; }
+    .nav-links { display: none; }
+    .eyebrow .sep { display: none; }
     .btn-nav .os-label { display: none; }
     .btn-nav { padding: 9px 13px; }
-    .bento { grid-template-columns: minmax(0, 1fr); }
+    .cards, .cards--2, .workspace-grid, .pillars { grid-template-columns: minmax(0, 1fr); }
+    .index-grid { columns: 1; }
     .tabpanel { padding: 22px 18px; }
-    /* 触控：交互控件至少 44px 高，并带按压反馈。 */
-    .btn-nav, .tab, .checksum .copy, details.lang > summary, button.prompt { min-height: 44px; }
+    .btn-nav, .tab, .checksum .copy, details.lang > summary, button.prompt, a.navlink { min-height: 44px; }
     a.btn:active, button.btn:active, .tab:active, .checksum .copy:active, button.prompt:active { transform: translateY(1px) scale(0.99); }
-    .tab { font-size: 0.82rem; padding: 12px 6px 11px; }
+    .tab { font-size: 0.86rem; padding: 12px 6px 11px; }
     .cta-row .btn { width: 100%; }
-    .btn-xl { padding: 16px 24px; }
+    .btn-xl { padding: 15px 22px; }
+    .tools-sub { display: none; }
+    .android-panel { padding: 20px 18px; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -780,63 +763,101 @@
 </style>
 </head>
 <body>
-  <a class="skip" href="#main">跳到主要内容</a>
+  <a class="skip" href="#main">跳到正文</a>
   <div class="ambient" aria-hidden="true"></div>
   <div class="grid-overlay" aria-hidden="true"></div>
+  <div class="scroll-progress" id="scrollProgress" aria-hidden="true"></div>
+
+  <!-- SVG icon sprite (line icons, 24×24, drawn for this page). -->
+  <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9l5.5 3-5.5 3z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8z"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 5 12L17 12h4"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3M8 21h8"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v5c0 5-3.4 8.4-8 10-4.6-1.6-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5h16l-6 8v6l-4-2v-4z"/></symbol>
+    <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M16 3h5v5"/><path d="M4 20L20 4"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></symbol>
+    <symbol id="i-cast" viewBox="0 0 24 24"><path d="M3 8V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M3 13a4 4 0 0 1 4 4"/><path d="M3 9a8 8 0 0 1 8 8"/><path d="M3.5 19h.01"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
+    <symbol id="i-pip" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="6" height="4" rx="1"/></symbol>
+    <symbol id="i-magnet" viewBox="0 0 24 24"><path d="M6 3v8a6 6 0 0 0 12 0V3h-4v8a2 2 0 0 1-4 0V3z"/><path d="M6 7h4M14 7h4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></symbol>
+    <symbol id="i-rss" viewBox="0 0 24 24"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><path d="M5.5 19h.01"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M10 8l5 2.5-5 2.5z"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4.5 17a8.5 8.5 0 1 1 15 0"/><path d="M12 13l4-4"/><path d="M10 19h4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.5 4L20 15"/><path d="M20 20v-5h-5"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9"/><path d="M17 6l3 3M14 9l2 2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-8 8"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  </svg>
 
   <div class="topbar">
-    <div class="page">
+    <div class="shell">
       <nav class="top" aria-label="主导航">
         <a class="brand" href="/deepflux/zh/">
-          <img src="../DeepFlux.webp" alt="DeepFlux 徽标">
+          <img src="../DeepFlux.webp" width="28" height="28" alt="">
           <span>DeepFlux</span>
         </a>
-        <ul>
-          <li class="hide-mobile"><a class="navlink" href="#capabilities">功能</a></li>
-          <li class="hide-mobile"><a class="navlink" href="#install">安装</a></li>
+        <ul class="nav-links">
+          <li><a class="navlink" href="#capabilities">功能全景</a></li>
+          <li><a class="navlink" href="#play">播放 10.1</a></li>
+          <li class="nav-extra"><a class="navlink" href="#agent">智能体</a></li>
+          <li class="hide-mobile"><a class="navlink" href="#download">下载</a></li>
+          <li class="hide-mobile"><a class="navlink" href="#under-the-hood">技术内幕</a></li>
+          <li><a class="navlink" href="#install">安装</a></li>
           <li class="hide-mobile"><a class="navlink" href="#trust">隐私</a></li>
           <li class="hide-mobile"><a class="navlink" href="https://github.com/ex4n1m0/DeepFlux" target="_blank" rel="noopener">GitHub</a></li>
-          <li>
-            <details class="lang">
-              <summary class="pill" aria-haspopup="menu" aria-label="切换语言">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-                中文
-              </summary>
-              <div class="lang-menu">
-                <a href="../" lang="en">English</a>
-                <a href="." aria-current="true" lang="zh-CN">简体中文 <span class="check" aria-hidden="true">✓</span></a>
-              </div>
-            </details>
-          </li>
-          <li>
-            <a class="btn btn-primary btn-nav" aria-label="下载 DeepFlux" href="/api/download?f=DeepFlux10.1Setup.exe" download>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span class="os-label">下载</span>
-            </a>
-          </li>
         </ul>
+        <div class="nav-right">
+          <details class="lang">
+            <summary class="pill" aria-haspopup="menu" aria-label="切换语言">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>中文</summary>
+            <div class="lang-menu">
+              <a href="../" lang="en">English</a>
+              <a href="." aria-current="true" lang="zh-CN">简体中文 <span class="check" aria-hidden="true">&#10003;</span></a>
+            </div>
+          </details>
+          <a class="btn btn-primary btn-nav" aria-label="下载 Windows 版 DeepFlux" href="/api/download?f=DeepFlux10.1Setup.exe" download>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span class="os-label">下载</span>
+          </a>
+        </div>
       </nav>
     </div>
   </div>
 
-  <main id="main" class="page" tabindex="-1">
+  <main id="main" class="shell" tabindex="-1">
     <header class="hero">
-      <div class="eyebrow"><span class="spark" aria-hidden="true"></span> 内置 AI 智能体</div>
+      <p class="eyebrow">
+        <span class="spark" aria-hidden="true"></span>内置 AI 智能体<span class="sep" aria-hidden="true"></span>
+        <a class="eyebrow-link" href="#play">10.1 新功能 · 播放全面升级</a>
+      </p>
       <div class="hero-banner">
         <img src="../DeepFluxNov2026.webp" width="2057" height="764"
-             fetchpriority="high" decoding="async" alt="DeepFlux 字标">
+             fetchpriority="high" decoding="async" alt="DeepFlux 品牌字标">
       </div>
       <h1>超级智能媒体工具</h1>
-      <div class="hero-copy">
-        <p>下载、媒体与文件，一个应用全包 —— 交给 AI 智能体，说句话就行。</p>
-        <p class="v-note">现采用 <a class="v-link" href="https://venice.ai/" target="_blank" rel="noopener">Venice AI</a> 提供的私密、无审查模型。</p>
-      </div>
+      <p class="hero-lead">种子下载、直接下载、直播电视、本地媒体库、完整浏览器和个人文件 —— 一个窗口全包，还有一个能操控这一切的智能体。</p>
+      <p class="hero-note">默认大脑：无审查的 DeepSeek 模型，来自 <a href="https://venice.ai/" target="_blank" rel="noopener">Venice AI</a> —— 也可以换成自己的密钥、自己的服务商，或跑在自家 GPU 上的本地模型。</p>
     </header>
 
     <section class="cta" aria-label="获取 DeepFlux">
       <div class="cta-row">
-        <!-- /api/download 会先计数（Upstash 计数器），再 302 到静态文件；
-             计数器未配置时直接重定向、不计入。 -->
+        <!-- /api/download counts the click, then 302s to the file; since
+             2026-12-27 the file itself is served by the edge (dl.deepflux.space). -->
         <a class="btn btn-primary btn-xl" id="dl-primary" href="/api/download?f=DeepFlux10.1Setup.exe" download aria-label="下载 Windows 版 DeepFlux">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           <span class="os-label">下载 Windows 版</span>
@@ -846,136 +867,717 @@
           <span class="os-label">安卓（APK）</span>
         </a>
       </div>
-      <p class="meta-row">免费 &middot; 开源 &middot; v10.1 &middot; Windows 10/11 与安卓<span class="live" id="live" role="status" hidden
-         title="在线人数为匿名统计 —— 每个安装对应一个随机 id，仅此而已。可在应用的下载设置中关闭。"></span></p>
+      <p class="meta-row">免费 &middot; 开源 &middot; v10.1 &middot; Windows 10/11 与安卓<span class="live" id="live" role="status" hidden title="在线人数完全匿名 —— 每次安装只有一个随机 ID，仅此而已。可在应用「下载设置」里关闭。"></span></p>
       <div class="prompt-row">
         <span class="try-lbl">试着这样说</span>
-        <button class="prompt" type="button" data-prompt="下载最新的 Ubuntu LTS 镜像" title="点击复制 —— 粘贴到智能体">下载最新的 Ubuntu LTS 镜像</button>
-        <button class="prompt" type="button" data-prompt="下载 Windows 版 Blender" title="点击复制 —— 粘贴到智能体">下载 Windows 版 Blender</button>
-        <button class="prompt" type="button" data-prompt="播放 NASA TV" title="点击复制 —— 粘贴到智能体">播放 NASA TV</button>
+        <button class="prompt" type="button" data-prompt="下载最新的 Ubuntu LTS 镜像" title="点击复制 —— 粘贴到智能体对话框">下载最新的 Ubuntu LTS 镜像</button>
+        <button class="prompt" type="button" data-prompt="下载 Windows 版 Blender" title="点击复制 —— 粘贴到智能体对话框">下载 Windows 版 Blender</button>
+        <button class="prompt" type="button" data-prompt="播放 NASA TV" title="点击复制 —— 粘贴到智能体对话框">播放 NASA TV</button>
+        <button class="prompt" type="button" data-prompt="检查我的 IPTV 直播源，哪些失效就隐藏哪些" title="点击复制 —— 粘贴到智能体对话框">检查我的 IPTV 直播源</button>
       </div>
     </section>
 
-    <section class="block" id="agent" aria-label="认识智能体">
-      <div class="section-head">
-        <div class="kicker">智能体</div>
-      </div>
-      <div class="agent-grid">
-        <div>
-          <ul class="agent-points">
-            <li><b>搜索并获取。</b>索引站和全网都能搜 —— 找到就下，
-            也可以边下边播。</li>
-            <li><b>替你操作应用。</b>浏览器、队列、播放器、文件 ——
-            打字或语音，一句就办。</li>
-            <li><b>先问再动。</b>安装、删除、下载，每件事都要你先点头。</li>
-          </ul>
+    <figure class="showcase">
+      <div class="shot">
+        <div class="shot-titlebar" aria-hidden="true">
+          <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          <span class="title">DeepFlux · 下载</span>
         </div>
+        <img class="shot-capture" src="../shot-download-zh.webp" width="1700" height="1000"
+             fetchpriority="high" decoding="async"
+             alt="Windows 上的 DeepFlux 10.1「下载」页：上方是 BitTorrent 列表，Ubuntu、Debian 与 Blender 种子正在下载和做种；下方是直接下载列表，FFmpeg、Godot 和 Inkscape 任务各自带有进度条、速度和剩余时间。">
+      </div>
+      <figcaption><span class="cap-tag">真实截图 · DeepFlux 10.1</span>「下载」页：BitTorrent 队列与多连接下载队列，并排工作。</figcaption>
+    </figure>
+
+    <section class="stats" aria-label="DeepFlux 数字一览">
+      <div class="stat"><span class="n">100</span><span class="l">个工具供智能体调用</span></div>
+      <div class="stat"><span class="n">7</span><span class="l">个工作区，同一个窗口</span></div>
+      <div class="stat"><span class="n">1,754</span><span class="l">个解析器，内置 yt-dlp</span></div>
+      <div class="stat"><span class="n">16</span><span class="l">个画面格，4×4 多画面</span></div>
+      <div class="stat"><span class="n">0</span><span class="l">个需要注册的账号</span></div>
+    </section>
+
+    <section class="chapter" id="capabilities" aria-labelledby="cap-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">00</span>
+        <div>
+          <p class="kicker">工作区一览</p>
+          <h2 id="cap-title">七个标签页，个个都是完整工具；上面还有一个智能体。</h2>
+          <p class="lede">DeepFlux 像一套共用同一个窗口的小型软件套装：每个标签页都能独当一面，而且全部接入了智能体。这里是完整地图。</p>
+        </div>
+      </header>
+      <ul class="workspace-grid">
+        <li>
+          <a class="workspace" href="#agent">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-spark"/></svg></span><span class="ws-idx">01</span></span>
+            <h3>智能体</h3>
+            <p>总操作员。打字或说话：凭 100 个内置工具完成搜索、下载、播放、整理和设置。</p>
+            <span class="ws-foot">100 个工具<svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace" href="#browse">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-globe"/></svg></span><span class="ws-idx">02</span></span>
+            <h3>浏览</h3>
+            <p>Chromium 内核，带广告拦截、隐私标签页，以及能把视频网站变成下载队列的站点抓取器。</p>
+            <span class="ws-foot">内置 Chromium <svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace" href="#download">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-download"/></svg></span><span class="ws-idx">03</span></span>
+            <h3>下载</h3>
+            <p>libtorrent 与分段 HTTP 双引擎；HLS/DASH 捕获；Jackett 搜索；RSS 自动下载。</p>
+            <span class="ws-foot">双引擎<svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace" href="#play">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-play"/></svg></span><span class="ws-idx">04</span></span>
+            <h3>播放<span class="tag">10.1</span></h3>
+            <p>IPTV、Xtream 与本地媒体，带节目单、流检查、隐藏规则、故障切换和局域网共享。</p>
+            <span class="ws-foot">10.1 全面升级<svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace" href="#command">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-folder"/></svg></span><span class="ws-idx">05</span></span>
+            <h3>文件管理</h3>
+            <p>双栏、多标签文件管理器，支持递归文件夹大小、批量重命名和智能体工具。</p>
+            <span class="ws-foot">高效管理文件<svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace" href="#room">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-chat"/></svg></span><span class="ws-idx">06</span></span>
+            <h3>聊天室</h3>
+            <p>OnlyHumans 社区聊天室直接内置，已默认进入 DeepFlux 房间。</p>
+            <span class="ws-foot">社区<svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace" href="#health">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-activity"/></svg></span><span class="ws-idx">07</span></span>
+            <h3>系统健康</h3>
+            <p>实时 CPU、内存、GPU 与磁盘读数 —— 只有打开此标签页时才会采样。</p>
+            <span class="ws-foot">实时读数<svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+        <li>
+          <a class="workspace workspace--cta" href="#install">
+            <span class="ws-head"><span class="ico"><svg aria-hidden="true"><use href="#i-download"/></svg></span><span class="ws-idx">&#8734;</span></span>
+            <h3>获取 DeepFlux</h3>
+            <p>Windows 10/11 与安卓平台免费开源。一个安装包，按用户安装，无需账号。</p>
+            <span class="ws-foot">下载安装<svg aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          </a>
+        </li>
+      </ul>
+    </section>
+    <section class="chapter" id="agent" aria-labelledby="agent-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">01</span>
+        <div>
+          <p class="kicker">智能体</p>
+          <h2 id="agent-title">说一句想要什么，整台机器它来开。</h2>
+          <p class="lede">智能体不是硬贴上去的聊天框。它自带 100 个内置工具，能触达每个标签页、队列和设置 —— 一句话就能变成一次搜索、一个下载、一份播放列表，或一个更整洁的文件夹。</p>
+        </div>
+      </header>
+
+      <figure class="showcase showcase--flush">
         <div class="shot">
           <div class="shot-titlebar" aria-hidden="true">
             <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-            <span class="title">DeepFlux</span>
+            <span class="title">DeepFlux · 智能体</span>
           </div>
-          <img class="shot-capture" src="../shot-agent-zh.webp" width="2550" height="1500"
-               loading="eager" fetchpriority="high" decoding="async"
-               alt="DeepFlux 智能体对话：用户让它下载最新版 Ubuntu 和 Debian 安装镜像，智能体搜索索引站、列出两个健康来源、请求确认，然后报告两个下载都已入队并给出实时速度。">
+          <img class="shot-capture" src="../shot-agent-zh.webp" width="1700" height="1000"
+               loading="lazy" decoding="async"
+               alt="DeepFlux 的智能体标签页：用户要求下载最新的 Ubuntu 和 Debian 安装镜像，智能体搜索索引站、列出两个健康来源、等待确认，然后回报两个下载都已排队。左侧是任务侧栏。">
         </div>
+        <figcaption><span class="cap-tag">真实截图 · DeepFlux 10.1</span>搜索、确认、入队 —— 任务侧栏还会替你保存整段对话。</figcaption>
+      </figure>
+
+      <div class="cards">
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-spark"/></svg></div>
+          <h3>一个对话框，驱动全部子系统</h3>
+          <p>种子、下载、网页搜索、浏览器、IPTV、文件、RSS、密钥、设置与命令行。智能体自己选对工具、执行，并用大白话告诉你结果。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-monitor"/></svg></div>
+          <h3>真正的浏览器自动化</h3>
+          <p>18 个浏览器工具：列出并切换标签页、导航、读取页面、快照、点击、输入、填表、选择、滚动、等待，还能管理书签。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-shield"/></svg></div>
+          <h3>确认闸门由你掌控</h3>
+          <p>敏感操作 —— 命令行、删除、写设置、新增种子源、修改 RSS —— 会先展示预览并等你点「是」。YOLO 模式可跳过全部确认、放手让它干；该模式默认开启，而且只有你能切换，智能体永远改不了它。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-list"/></svg></div>
+          <h3>任务自动保存</h3>
+          <p>每段对话都自动存进左侧任务栏，连完整上下文一并保留。几天后再打开接着聊；可以重命名或删除。应用启动时仍是空白的新对话。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-mic"/></svg></div>
+          <h3>记忆与语音</h3>
+          <p>把事实存进长期记忆，可搜索、编辑或遗忘。按下麦克风直接说：本地 faster-whisper 离线把语音转成文字，不需要任何 API 密钥。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-cpu"/></svg></div>
+          <h3>大脑，自选</h3>
+          <p>开箱即用：Venice AI 的无审查 DeepSeek，内置共享密钥。也可以选 DeepSeek、OpenRouter、任何 OpenAI 兼容接口，或跑在自家 GPU 上的本地模型。</p>
+        </article>
+      </div>
+
+      <div class="toolbox">
+        <details class="tools" open>
+          <summary>
+            <svg class="tools-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>完整工具箱 —— 智能体可调用的 100 个工具<span class="tools-sub">Windows 10.1 · 按领域分组 · 可在下方筛选</span>
+          </summary>
+          <div class="tools-body">
+            <div class="tool-filter">
+              <label class="sr-only" for="toolFilter">筛选智能体工具</label>
+              <input class="tool-search" id="toolFilter" type="search" placeholder="筛选工具箱 —— 试试 torrent、iptv 或 browser" autocomplete="off" spellcheck="false">
+              <span class="tool-count" id="toolCount" role="status">100 个工具</span>
+            </div>
+            <div class="tool-groups" id="toolGroups">
+              <section class="tool-group">
+                <h4>种子<span>22</span></h4>
+                <ul class="tool-chips">
+                  <li><code>search_indexers</code></li><li><code>add_magnet</code></li><li><code>add_torrent_file</code></li><li><code>list_torrents</code></li><li><code>get_torrent_status</code></li><li><code>pause_torrent</code></li><li><code>resume_torrent</code></li><li><code>remove_torrent</code></li><li><code>set_file_priority</code></li><li><code>set_torrent_rate_limits</code></li><li><code>set_sequential_download</code></li><li><code>add_tracker</code></li><li><code>force_recheck</code></li><li><code>force_reannounce</code></li><li><code>get_swarm_stats</code></li><li><code>diagnose_swarm</code></li><li><code>refresh_tracker_list</code></li><li><code>find_alt_trackers</code></li><li><code>find_alt_release</code></li><li><code>analyze_organization</code></li><li><code>propose_rename_and_category</code></li><li><code>apply_organization_plan</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>下载<span>8</span></h4>
+                <ul class="tool-chips">
+                  <li><code>add_download</code></li><li><code>download_video</code></li><li><code>list_downloads</code></li><li><code>pause_download</code></li><li><code>resume_download</code></li><li><code>retry_download</code></li><li><code>cancel_download</code></li><li><code>remove_download</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>浏览器<span>18</span></h4>
+                <ul class="tool-chips">
+                  <li><code>browser_list_tabs</code></li><li><code>browser_switch_tab</code></li><li><code>browser_close_tab</code></li><li><code>browser_navigate</code></li><li><code>browser_go</code></li><li><code>browser_get_content</code></li><li><code>browser_snapshot</code></li><li><code>browser_wait</code></li><li><code>browser_click</code></li><li><code>browser_click_ref</code></li><li><code>browser_type_ref</code></li><li><code>browser_select_ref</code></li><li><code>browser_check_ref</code></li><li><code>browser_fill</code></li><li><code>browser_scroll</code></li><li><code>browser_add_bookmark</code></li><li><code>browser_remove_bookmark</code></li><li><code>browser_list_bookmarks</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>IPTV <span>17</span></h4>
+                <ul class="tool-chips">
+                  <li><code>iptv_list</code></li><li><code>iptv_search</code></li><li><code>iptv_epg</code></li><li><code>iptv_now_playing</code></li><li><code>iptv_play</code></li><li><code>iptv_pause</code></li><li><code>iptv_stop</code></li><li><code>iptv_set_volume</code></li><li><code>iptv_list_sources</code></li><li><code>iptv_add_source</code></li><li><code>iptv_update_source</code></li><li><code>iptv_remove_source</code></li><li><code>iptv_check_streams</code></li><li><code>iptv_epg_match</code></li><li><code>iptv_set_epg_match</code></li><li><code>iptv_find_subtitles</code></li><li><code>iptv_load_subtitle</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>文件与 Commander <span>10</span></h4>
+                <ul class="tool-chips">
+                  <li><code>commander_state</code></li><li><code>commander_navigate</code></li><li><code>commander_select</code></li><li><code>commander_transfer</code></li><li><code>list_directory</code></li><li><code>create_folder</code></li><li><code>copy_path</code></li><li><code>move_path</code></li><li><code>rename_path</code></li><li><code>delete_path</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>RSS <span>6</span></h4>
+                <ul class="tool-chips">
+                  <li><code>list_rss_feeds</code></li><li><code>get_rss_feed_items</code></li><li><code>download_from_feed</code></li><li><code>add_rss_feed</code></li><li><code>update_rss_feed</code></li><li><code>remove_rss_feed</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>记忆<span>5</span></h4>
+                <ul class="tool-chips">
+                  <li><code>save_memory</code></li><li><code>search_memory</code></li><li><code>list_memories</code></li><li><code>edit_memory</code></li><li><code>forget_memory</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>网页<span>4</span></h4>
+                <ul class="tool-chips">
+                  <li><code>web_search</code></li><li><code>web_fetch</code></li><li><code>scan_video_page</code></li><li><code>list_page_videos</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>设置与密钥<span>7</span></h4>
+                <ul class="tool-chips">
+                  <li><code>list_settings</code></li><li><code>set_settings</code></li><li><code>list_api_keys</code></li><li><code>set_api_key</code></li><li><code>list_torrent_sources</code></li><li><code>add_torrent_source</code></li><li><code>remove_torrent_source</code></li>
+                </ul>
+              </section>
+              <section class="tool-group">
+                <h4>系统<span>3</span></h4>
+                <ul class="tool-chips">
+                  <li><code>agent_diagnostics</code></li><li><code>system_health</code></li><li><code>run_shell</code></li>
+                </ul>
+              </section>
+            </div>
+            <p class="tool-empty" id="toolEmpty" hidden>没有匹配的工具。试试 torrent、iptv、browser、rss 或 memory。</p>
+          </div>
+        </details>
       </div>
     </section>
+    <section class="chapter" id="play" aria-labelledby="play-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">02</span>
+        <div>
+          <p class="kicker">播放 · IPTV 与媒体</p>
+          <h2 id="play-title">节目单、播放器，还有让庞大频道列表保持可用的一切。</h2>
+          <p class="lede">把 M3U 播放列表、Xtream Codes 账号或磁盘上的文件夹交给 DeepFlux，它就变成一座可搜索的媒体库：有真正的节目指南，有专为 HDR 打造的播放器 —— 外加 10.1 带来的修剪、修复与分享整套工具。</p>
+        </div>
+      </header>
 
-    <div class="shot">
-      <div class="shot-titlebar" aria-hidden="true">
-        <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-        <span class="title">DeepFlux</span>
+      <div class="new-band" role="note" aria-label="10.1 版新功能">
+        <span class="new-tag">10.1 新功能</span>
+        <ul class="new-list">
+          <li>流检查</li>
+          <li>节目单匹配</li>
+          <li>隐藏规则</li>
+          <li>备用线路</li>
+          <li>自动刷新与自动重试</li>
+          <li>按频道号排序</li>
+          <li>导出与台标</li>
+          <li>局域网共享</li>
+        </ul>
       </div>
-      <img class="shot-capture" src="../shot-download-zh.webp" width="2550" height="1500"
-           loading="lazy" decoding="async"
-           alt="Windows 上的 DeepFlux 中文界面，下载页：三个正在活动的种子（Ubuntu 和 Debian 安装镜像下载中、Blender 压缩包做种中），下方是带实时进度条和速度的直接下载列表。">
-    </div>
-    <p class="shot-caption">引擎在工作 —— 官方 Ubuntu、Debian 安装镜像与 Blender 压缩包，同队列并行下载。</p>
 
-    <section class="block" id="capabilities" aria-label="DeepFlux 能做什么">
-      <div class="section-head">
-        <div class="kicker">功能全景</div>
-      </div>
-      <div class="bento">
-        <article class="tile">
-          <div class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 20l-4-4 4.5-4.5a2.12 2.12 0 0 0-3-3z"/><path d="M5.5 11.5l7 7"/></svg></div>
-          <h3>种子下载</h3>
-          <p>完整 BitTorrent 引擎 —— 边下边播，一句聊天就能控制。</p>
+      <div class="cards cards--2">
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-activity"/></svg></div>
+          <h3>流检查</h3>
+          <p>抽样检查你在意的直播频道和影片，看看哪些还能播。可以快速测，也可以彻底追到 HLS/DASH 的第一个分片。每个条目都有判定 —— <b>正常</b>, <b>失效</b>, <b>连接上限</b>, <b>服务器错误</b>, <b>拒绝访问</b> 等等。失效的卡片会被标记；「隐藏失效」一键清出网格；智能体也能只读地跑同样的检查。</p>
         </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M4 19h16"/></svg></div>
-          <h3>直接下载</h3>
-          <p>HTTP、HLS/DASH 与 YouTube —— 断点续传、分段并行加速。</p>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-list"/></svg></div>
+          <h3>节目单匹配</h3>
+          <p>XMLTV 节目单与频道先按频道号、精确名称匹配；前缀和相似名称层级只在毫无歧义时才启用。匹配错了就手动改（<b>修复节目单…</b>），手动结果优先于任何猜测。节目单匹配页会列出每个频道的匹配方式，还能筛选、搜索并重新映射。</p>
         </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><polygon points="9 8 16 11 9 14 9 8"/></svg></div>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-filter"/></svg></div>
+          <h3>隐藏规则、排序与搜索</h3>
+          <p>每个源可分别为分组和名称设置规则，支持通配符，最多 200 条。它只是一层视图，不是删除：播放列表、缓存和导出仍保留所有条目，收藏永远不会被隐藏，侧栏还会显示隐藏了多少条。可按播放列表顺序、频道号或名称排序；搜索支持任意词序。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-shuffle"/></svg></div>
+          <h3>备用线路与自动恢复</h3>
+          <p>一条流失效不该毁掉整个晚上：DeepFlux 会在其他来源里找同一个频道并自动切换，或者提供<b>换一个线路</b>。遇到会话拒绝（401、403、407、458）时，会重新加载该来源一次，且每分钟最多一次。每个源可单独设置：定时自动刷新（下限 15 分钟）与失效时自动尝试下一个源。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-image"/></svg></div>
+          <h3>导出与台标</h3>
+          <p><b>导出频道表</b> 把播放页列出的全部内容写成 M3U 播放列表；<b>导出收藏</b> 写出&nbsp;.strm 条目。两者都会先提醒你：文件里带有服务商地址（Xtream 的还包含账号密码）。服务商没给台标时，可以按 URL 给直播频道挑一个。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-cast"/></svg></div>
+          <h3>局域网共享</h3>
+          <p>把频道列表分享给家里的电视和播放器：<b>HDHomeRun</b>, <b>Xtream Codes</b> 与 <b>XMLTV</b> 共用同一个端口，带 SSDP 自动发现，登录凭据由应用自动生成。默认关闭。只有播放器自己取不到的流才经本机转发，而且走的是不透明链接。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-play"/></svg></div>
           <h3>播放器</h3>
-          <p>杜比视界、SVP 补帧、字幕、MilkDrop 可视化。</p>
+          <p>mpv 搭配 gpu-next / libplacebo，支持 <b>HDR10 与杜比视界色调映射</b>、硬件解码、音频延迟同步，以及首选音频/字幕语言。在线字幕取自 OpenSubtitles，直接落在视频文件旁边。可选 VLC 后端；SVP 4 补帧运行在独立进程中；音频播放有 Butterchurn 驱动的 MilkDrop 可视化。还有普通与纯净两种全屏、置顶的紧凑画中画，以及<b>停止全部流</b> 按钮，专门应付限制并发连接数的服务商。</p>
         </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="13" rx="2"/><polyline points="17 2 12 7 7 2"/></svg></div>
-          <h3>直播电视</h3>
-          <p>IPTV 附完整 EPG 节目单 —— 直播频道、电影、剧集。</p>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-grid"/></svg></div>
+          <h3>多画面</h3>
+          <p>4×4 宫格可同时播放最多 <b>16 路流</b> —— 还有 2×2、左右并排或上下堆叠的双画面。每个格子都是独立播放器：任意格子都能开流，失败的格子只显示自己的错误、不拖垮其余格子；切换布局会干净地重建网格。</p>
         </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></div>
-          <h3>内置浏览器</h3>
-          <p>Chromium，支持隐私标签页与书签。</p>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-film"/></svg></div>
+          <h3>媒体库、元数据与录制</h3>
+          <p>M3U、Xtream Codes 和本地文件夹汇成一座媒体库，涵盖直播频道、电影与剧集。收藏与最近观看同样遵守隐藏规则。TMDb、TVmaze、OMDb、Fanart.tv 与 Wikipedia 提供海报、剧照和详情，缺图时还会从画面抓帧补海报；封面缓存可设大小上限、一键清空。详情视图会盖在播放器上方；剧集自带分集列表；<b>开始录制</b> 用 FFmpeg 流复制把正在播放的流录下来。</p>
         </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 2v5M12 2v5M15 2v5M9 17v5M12 17v5M15 17v5"/></svg></div>
-          <h3>本地 AI</h3>
-          <p>在自家 GPU 上运行开放权重模型 —— 无审查、可离线。</p>
-        </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></div>
-          <h3>社区聊天室</h3>
-          <p>Room —— 在应用内与社区聊天。</p>
-        </article>
-        <article class="tile">
-          <div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#g1)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div>
-          <h3>订阅与文件</h3>
-          <p>RSS 自动下载 + 双栏文件管理器。</p>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-pip"/></svg></div>
+          <h3>迷你播放器</h3>
+          <p>启动 DeepFlux 时先出现轻量的迷你播放器，并播一遍 Logo 开场动画。需要时一键展开成完整窗口，也能再收回去 —— 下载和引擎在后台照常运行。</p>
         </article>
       </div>
-      <svg width="0" height="0" aria-hidden="true"><defs>
-        <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="#5bc8f5"/><stop offset="1" stop-color="#b44bf0"/>
-        </linearGradient>
-      </defs></svg>
+    </section>
+    <section class="chapter" id="download" aria-labelledby="download-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">03</span>
+        <div>
+          <p class="kicker">下载</p>
+          <h2 id="download-title">两个引擎，一个队列。有地址的、有种子的，都能下。</h2>
+          <p class="lede">BitTorrent 引擎与多连接下载器并排工作 —— 上面是资源发现，中间是一整套 FFmpeg 工具。</p>
+        </div>
+      </header>
+      <div class="cards">
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-magnet"/></svg></div>
+          <h3>真正的 BitTorrent</h3>
+          <p>底层就是 libtorrent-rasterbar：磁力链接与&nbsp;.torrent 文件、文件优先级、单任务限速、重新校验、重新汇报与 Tracker 管理。开启顺序下载后，点<b>串流</b> 就能边下边看。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-download"/></svg></div>
+          <h3>多线程直接下载</h3>
+          <p>并行分片请求，支持断点续传、队列优先级、暂停、重试、取消，实时显示速度与剩余时间。每个任务用自己的连接数，存到你指定的位置。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-film"/></svg></div>
+          <h3>流媒体与视频网站</h3>
+          <p>HLS 与 DASH 清单会被捕获，由内置 FFmpeg 封装成文件。yt-dlp（<b>1,754 个解析器</b>）负责 YouTube 等站点，可按你选的高度封顶 —— 它还能在应用内自我更新，不必等新版本发布。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-search"/></svg></div>
+          <h3>能找出资源来源的搜索</h3>
+          <p>通过 Torznab / Jackett 跨你的索引站搜索，并自动同步 Jackett 的索引站列表。Windows 安装程序还能替你装好 <b>Jackett</b> 与 <b>FlareSolverr</b>，专门对付 Cloudflare 防护的索引站。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-rss"/></svg></div>
+          <h3>RSS 自动下载</h3>
+          <p>订阅 Feed 后浏览条目，新内容可以自动入队。条目以稳定的 GUID 识别，只有成功下载的才会被标为已读。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-shield"/></svg></div>
+          <h3>看门狗与整理</h3>
+          <p>卡住的种子会被诊断 —— 检查 Tracker、做种情况、备用 Tracker、更好的发布 —— 然后经你确认后救活，或在严格白名单内自动修复。「分析 → 应用」方案会在保存根目录下对完成的文件重命名并归类。</p>
+        </article>
+      </div>
     </section>
 
-    <section class="block" id="install" aria-label="安装 DeepFlux">
-      <div class="section-head">
-        <div class="kicker">安装</div>
+    <section class="chapter" id="browse" aria-labelledby="browse-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">04</span>
+        <div>
+          <p class="kicker">浏览</p>
+          <h2 id="browse-title">一个给下载引擎供血的 Chromium 浏览器。</h2>
+          <p class="lede">完整的浏览标签页 —— 广告拦截、隐私标签页、书签、历史与开发者工具 —— 直连下载器和播放器。</p>
+        </div>
+      </header>
+      <div class="cards">
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-globe"/></svg></div>
+          <h3>Chromium，直连引擎</h3>
+          <p>QtWebEngine Chromium：标签页、地址栏、历史、书签、隐私标签页与开发者工具。证书警告和 JavaScript 弹窗都正常呈现；摄像头、麦克风与屏幕捕获直接拒绝，其他权限先询问且默认拒绝。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-shield"/></svg></div>
+          <h3>广告与跟踪拦截</h3>
+          <p>全新安装默认开启。右键工具栏按钮可为单个站点设例外，悬停即可看到本次会话拦截了多少。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-monitor"/></svg></div>
+          <h3>页面媒体探测</h3>
+          <p>页面加载视频时 DeepFlux 会察觉：带上标签页的 Cookie 交给下载器，或者直接在内置 mpv 播放器里播放 —— 它能解码内嵌 Chromium 解不了的格式。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-search"/></svg></div>
+          <h3>站点抓取器</h3>
+          <p>对任意视频站点按关键词搜索。DeepFlux 会找出站内搜索表单、解析结果卡片，并扫描每个页面 —— 包括打包混淆过的播放器脚本 —— 找 m3u8、mpd 与媒体地址。勾选结果一次入队，或者打开自动入队。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-link"/></svg></div>
+          <h3>连通你的 Chrome</h3>
+          <p>配套扩展加本地消息宿主，让你日常使用的 Chrome 把下载交给 DeepFlux。Windows 安装程序会自动注册这个宿主。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-lock"/></svg></div>
+          <h3>隐私标签页，真的私密</h3>
+          <p>隐私标签页拿不到页桥。javascript:、file: 以及顶层的 data:、blob: 导航全部拦截；证书错误先询问，默认拒绝。</p>
+        </article>
       </div>
+    </section>
+
+    <section class="chapter" id="ai" aria-labelledby="ai-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">05</span>
+        <div>
+          <p class="kicker">本地 AI 与语音</p>
+          <h2 id="ai-title">一个从不必离开你桌面的大脑。</h2>
+          <p class="lede">DeepFlux 自带运行时、自动认出你的显卡，模型由你挑。云端服务商只是可选项，不是必需品。</p>
+        </div>
+      </header>
+      <div class="cards cards--2">
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-cpu"/></svg></div>
+          <h3>llama.cpp，已内置</h3>
+          <p>应用自带 CPU 与 Vulkan 运行时。安装程序的可选步骤会按你的显卡挑选无审查的 GGUF 模型 —— 2 到 9 GB，从 Hugging Face 断点续传下载 —— 本地服务按需启动。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-gauge"/></svg></div>
+          <h3>认得出你的显卡</h3>
+          <p>先查 Vulkan，再退到 DXGI，最后 nvidia-smi：独立显卡优先，显存读数精确。上下文按模型分别设置，卡死的上下文可在 AI 设置里一键重置。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-lock"/></svg></div>
+          <h3>离线运行</h3>
+          <p>本地模型不需要密钥也不需要网络。本地服务可随时开关，还能在界面里添加自定义 Hugging Face 模型 —— 智能体直接拿来用。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-mic"/></svg></div>
+          <h3>语音，也能离线</h3>
+          <p>智能体输入栏的麦克风按钮会用 faster-whisper 在本地录音并转写 —— 从 tiny 到 large-v3，语言与设备可配，不用任何 API 密钥。</p>
+        </article>
+      </div>
+    </section>
+    <section class="chapter" id="around" aria-labelledby="around-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">06</span>
+        <div>
+          <p class="kicker">周边功能</p>
+          <h2 id="around-title">文件管理器、聊天室、硬件读数和设置。</h2>
+          <p class="lede">其余这些，让一堆工具真正变成你会长期待着的地方。</p>
+        </div>
+      </header>
+      <div class="cards">
+        <article class="card" id="command">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-folder"/></svg></div>
+          <h3>文件管理 —— 智能体也能开的文件管理器</h3>
+          <p>双栏各有文件夹标签页，支持递归文件夹大小、键盘优先的选择与即时搜索，还有<b>批量重命名</b>（正则、大小写、编号或粘贴列表），任一步失败就整体回滚。智能体能读取两侧窗格、导航、选择并传输 —— 传输前会先过确认闸门。</p>
+        </article>
+        <article class="card" id="room">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-chat"/></svg></div>
+          <h3>聊天室 —— 社区就是其中一个标签页</h3>
+          <p>Room 标签页内嵌 <b>OnlyHumans</b> 社区聊天 —— 与 onlyhumans.deepflux.space 是同一个入口 —— 已默认指向 DeepFlux 房间。点一下就能进。</p>
+        </article>
+        <article class="card" id="health">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-activity"/></svg></div>
+          <h3>系统健康 —— 需要时才有读数</h3>
+          <p>CPU、内存、页面文件、GPU 温度、风扇、功耗与显存，以及磁盘吞吐 —— 只在打开这个标签页时采样，后台从不运行。智能体也能用工具取到同样的数字。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-sliders"/></svg></div>
+          <h3>设置随你</h3>
+          <p>界面支持 English 或简体中文，可调字号和文字配色主题，窗口能折叠适配小屏幕，还可关联 .torrent 文件、magnet: 链接与媒体文件。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-key"/></svg></div>
+          <h3>加密的设置备份</h3>
+          <p><b>导出 / 导入设置</b> 把全部设置与密钥写成一份口令加密的<code>.dfc</code> 文件（PBKDF2-SHA256 + Fernet）。口令错了或被篡改过就拒绝打开。</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg aria-hidden="true"><use href="#i-refresh"/></svg></div>
+          <h3>自动更新</h3>
+          <p>每天自动检查一次（或点<b>帮助 → 检查更新</b>），用并行分片下载安装包、校验 sha256，等你退出后静默安装并重启到新版本。密钥和设置都保留。</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="chapter" id="index" aria-labelledby="index-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">07</span>
+        <div>
+          <p class="kicker">完整清单</p>
+          <h2 id="index-title">所有能力，逐个标签页看。</h2>
+          <p class="lede">上面那些卡片只是亮点。这里是完整清单 —— 每个标签页、每个子系统，以及把整个应用串起来的通用能力。</p>
+        </div>
+      </header>
+      <div class="index-grid">
+        <section class="index-col" aria-labelledby="ix-agent">
+          <h3 id="ix-agent"><span class="ico"><svg aria-hidden="true"><use href="#i-spark"/></svg></span>智能体</h3>
+          <ul>
+            <li>对话即可调用 <b>100 个内置工具</b> 覆盖每个标签页</li>
+            <li>服务商：Venice AI（无审查 DeepSeek）、DeepSeek、OpenRouter、自定义接口、本地模型</li>
+            <li>流式回复并显示推理过程；轻量模型负责快速应答</li>
+            <li>内置共享 AI 密钥 —— 随时可换成自己的</li>
+            <li>任务侧栏：每段对话连同完整上下文自动保存</li>
+            <li>记忆：保存、搜索、列出、编辑和遗忘事实</li>
+            <li>本地 faster-whisper 语音输入</li>
+            <li>经 DuckDuckGo、Brave 与 Perplexity 的网页搜索</li>
+            <li>操作前确认预览，以及仅用户可切的 YOLO 开关</li>
+            <li>种子看门狗：诊断、备用 Tracker、备选发布</li>
+            <li>替你配置密钥、设置、源、RSS 与字幕</li>
+            <li>聊天时可选的背景音乐</li>
+          </ul>
+        </section>
+        <section class="index-col" aria-labelledby="ix-browse">
+          <h3 id="ix-browse"><span class="ico"><svg aria-hidden="true"><use href="#i-globe"/></svg></span>浏览</h3>
+          <ul>
+            <li>QtWebEngine Chromium：标签页、地址栏、历史记录、清除历史、书签、开发者工具</li>
+            <li>隐私标签页：无页桥，独立存储会话</li>
+            <li>广告与跟踪拦截器：按站点例外，统计本次会话拦截数</li>
+            <li>证书警告先询问（默认拒绝）；JavaScript 弹窗正常工作</li>
+            <li>摄像头、麦克风与屏幕捕获直接拒绝；其他权限默认不给</li>
+            <li><code>magnet:</code> 链接交给引擎；危险协议被拦截</li>
+            <li>页内媒体探测：带 Cookie 下载，或在 DeepFlux 内播放</li>
+            <li>站点抓取器：发现站内搜索、扫描结果卡片与打包脚本、批量入队</li>
+            <li>Chrome 扩展与本地消息宿主，安装程序自动注册</li>
+            <li>页内视频全屏，以及自动适配宽度的标签栏</li>
+          </ul>
+        </section>
+        <section class="index-col" aria-labelledby="ix-download">
+          <h3 id="ix-download"><span class="ico"><svg aria-hidden="true"><use href="#i-download"/></svg></span>下载</h3>
+          <ul>
+            <li>libtorrent：磁力链接、.torrent 文件、文件优先级、顺序下载</li>
+            <li>边下边播：直接播放正在变大的文件</li>
+            <li>单任务限速、重新校验、重新汇报、Tracker、做种统计</li>
+            <li>诊断做种状况；寻找备用 Tracker 与备选发布</li>
+            <li>整理：先分析，再应用重命名与分类方案</li>
+            <li>队列上限、分类、保存路径</li>
+            <li>分段 HTTP：并行分片、断点续传、优先级、暂停 / 重试 / 取消</li>
+            <li>HLS 与 DASH 由内置 FFmpeg 捕获并重新封装</li>
+            <li>yt-dlp —— YouTube 与 1,754 个解析器，高度封顶，自动更新</li>
+            <li>Jackett / Torznab 搜索、索引站自动同步、支持 FlareSolverr</li>
+            <li>RSS 订阅，自动下载，GUID 跟踪</li>
+          </ul>
+        </section>
+        <section class="index-col" aria-labelledby="ix-play">
+          <h3 id="ix-play"><span class="ico"><svg aria-hidden="true"><use href="#i-play"/></svg></span>播放</h3>
+          <ul>
+            <li>来源：M3U 地址、本地 M3U 文件、Xtream Codes（直播、点播、剧集）、本地媒体文件夹</li>
+            <li>海报网格与分类，任意词序搜索</li>
+            <li>排序：播放列表顺序、频道号（<code>tvg-chno</code>）或名称</li>
+            <li>收藏与最近观看；侧栏显示隐藏数量</li>
+            <li>XMLTV 节目单、正在播/接下来、节目单匹配、手动修复、节目单匹配页</li>
+            <li>流检查（快速或彻底）、各项判定、隐藏失效、智能体工具</li>
+            <li>按源设置隐藏规则：分组、名称、通配符，最多 200 条</li>
+            <li>备用线路、换一个线路、遇拒绝自动刷新来源</li>
+            <li>自动刷新（下限 15 分钟）与自动尝试下一个源</li>
+            <li>导出频道表（M3U）与导出收藏（.strm）；自定义台标</li>
+            <li>局域网共享：HDHomeRun、Xtream Codes、XMLTV、SSDP 发现、转发模式</li>
+            <li>播放器：mpv gpu-next HDR10 / 杜比视界、硬件解码、音频延迟同步</li>
+            <li>字幕：OpenSubtitles 或本地文件；首选音频与字幕语言</li>
+            <li>可选 VLC 后端；SVP 4 补帧；Butterchurn 版 MilkDrop</li>
+            <li>多画面：4×4、2×2 与双画面分屏；每个格子都能开流</li>
+            <li>元数据与封面：TMDb、TVmaze、OMDb、Fanart.tv、Wikipedia，抓帧兜底</li>
+            <li>盖在播放器上的详情视图；分集列表；FFmpeg 开始录制</li>
+            <li>置顶紧凑画中画；普通与纯净全屏；停止全部流</li>
+            <li>迷你播放器：轻量启动、单次 Logo 动画、展开与收回、播放队列、±10 秒快进快退</li>
+            <li>封面与元数据缓存：位置、大小上限、清空</li>
+          </ul>
+        </section>
+        <section class="index-col" aria-labelledby="ix-command">
+          <h3 id="ix-command"><span class="ico"><svg aria-hidden="true"><use href="#i-folder"/></svg></span>文件管理</h3>
+          <ul>
+            <li>左右双栏，每栏可开文件夹标签页（最多 12 个）</li>
+            <li>F 键功能栏、键盘选择与即时搜索</li>
+            <li>递归统计文件夹大小，可开关「大小」列</li>
+            <li>复制、移动、重命名、删除、新建文件夹</li>
+            <li>批量重命名：正则、大小写、编号或粘贴列表 —— 支持回滚</li>
+            <li>智能体工具：查看状态、导航、选择与传输（走确认闸门）</li>
+          </ul>
+        </section>
+        <section class="index-col" aria-labelledby="ix-more">
+          <h3 id="ix-more"><span class="ico"><svg aria-hidden="true"><use href="#i-activity"/></svg></span>聊天室与系统健康</h3>
+          <ul>
+            <li><b>聊天室：</b> 应用内的 OnlyHumans 社区聊天，使用独立配置</li>
+            <li><b>系统健康：</b> CPU、内存与页面文件读数</li>
+            <li>GPU 温度、风扇、功耗与显存；磁盘读写吞吐</li>
+            <li>只在打开该标签页时采样；另有 <code>system_health</code> 智能体工具</li>
+          </ul>
+        </section>
+        <section class="index-col index-col--wide" aria-labelledby="ix-app">
+          <h3 id="ix-app"><span class="ico"><svg aria-hidden="true"><use href="#i-sliders"/></svg></span>应用与平台</h3>
+          <ul>
+            <li>界面支持 <b>English 与 简体中文</b>；字号与文字配色主题可调</li>
+            <li>响应式布局，缩小窗口也能用</li>
+            <li>导出 / 导入设置：口令加密的<code>.dfc</code>（PBKDF2-SHA256 + Fernet）</li>
+            <li>文件与协议关联：.torrent、<code>magnet:</code>、媒体文件、网页</li>
+            <li>托盘图标与完成通知；单实例运行</li>
+            <li>受令牌保护的本机回环控制接口（127.0.0.1）</li>
+            <li>匿名使用统计（安装 ID、版本、系统），一键关闭</li>
+            <li>每日或手动更新：并行下载、sha256 校验、静默安装</li>
+            <li>致命错误崩溃日志；内置用户指南</li>
+            <li>安装程序：按用户安装、保留设置，可选 Jackett + FlareSolverr + 本地模型步骤</li>
+            <li>同品牌安卓版 APK；MIT 许可，源码在 GitHub</li>
+            <li>卸载前先询问，之后才移除应用数据</li>
+          </ul>
+        </section>
+        <section class="index-note" aria-label="关于这份清单">
+          <p>所有面向智能体的能力都在上面的 100 项工具箱里逐条列出。这里其余的每一件事，你都可以亲手操作 —— 或者在对话里直接吩咐。</p>
+          <a href="#agent">打开工具箱<svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        </section>
+      </div>
+    </section>
+
+    <section class="chapter" id="under-the-hood" aria-labelledby="hood-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">08</span>
+        <div>
+          <p class="kicker">技术内幕</p>
+          <h2 id="hood-title">七个应用级组件，一个安装包。</h2>
+          <p class="lede">没有浏览器套壳，没有玩具引擎：一个原生 Qt 桌面应用，底下是和专业软件同一级别的库。</p>
+        </div>
+      </header>
+      <dl class="spec">
+        <div class="spec-row">
+          <dt>桌面外壳</dt>
+          <dd>Python 3.11 + Qt 6（PySide6）原生窗口，自绘深色主题、响应式布局，以及先启动再展开成完整应用的轻量迷你播放器。</dd>
+        </div>
+        <div class="spec-row">
+          <dt>网页引擎</dt>
+          <dd>经 QtWebEngine 使用 Chromium。页桥（<code>window.deepflux</code>）位于隔离的 JavaScript 世界；隐私标签页永远拿不到它。</dd>
+        </div>
+        <div class="spec-row">
+          <dt>BitTorrent</dt>
+          <dd>libtorrent-rasterbar：原生告警流、快速恢复数据、顺序串流和单文件优先级 —— 不是简化重写版。</dd>
+        </div>
+        <div class="spec-row">
+          <dt>传输</dt>
+          <dd>分段字节范围 HTTP；遇到检查指纹的站点时用模拟 Chrome 的 TLS（curl_cffi）；HLS/DASH 由 FFmpeg 解析并重新封装。</dd>
+        </div>
+        <div class="spec-row">
+          <dt>媒体</dt>
+          <dd>libmpv + gpu-next / libplacebo 实现 HDR10 与杜比视界色调映射；可选 VLC 后端；Butterchurn（WebGL）版 MilkDrop；SVP 4 补帧以独立进程运行。</dd>
+        </div>
+        <div class="spec-row">
+          <dt>解析</dt>
+          <dd>内置 yt-dlp；限定范围的加载器可直接装入更新版解析器而无需重编应用 —— YouTube 改版再不用等新版本。</dd>
+        </div>
+        <div class="spec-row">
+          <dt>AI</dt>
+          <dd>本地模型用 llama.cpp（CPU + Vulkan）；语音用基于 CTranslate2 的 faster-whisper；云端走任何 OpenAI 兼容接口。</dd>
+        </div>
+        <div class="spec-row">
+          <dt>数据</dt>
+          <dd>EPG、元数据、封面与流健康度的 SQLite 缓存。播放列表、会话、密钥和历史都存在你自己的用户目录。</dd>
+        </div>
+        <div class="spec-row">
+          <dt>安全</dt>
+          <dd>带令牌的本机回环控制接口（127.0.0.1）；敏感智能体工具前的确认闸门；抓取拒绝内网目标并逐跳复查重定向；共享凭据由应用生成、永不写入日志。</dd>
+        </div>
+        <div class="spec-row">
+          <dt>交付</dt>
+          <dd>PyInstaller 单目录包 + Inno Setup 安装程序；默认按用户安装（无管理员弹窗）；sha256 校验的自动更新。MIT 许可。</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="chapter" id="android" aria-labelledby="android-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">09</span>
+        <div>
+          <p class="kicker">安卓版</p>
+          <h2 id="android-title">把引擎装进口袋。</h2>
+        </div>
+      </header>
+      <div class="android-panel">
+        <div>
+          <p class="lede" style="margin-top:0">原生 Kotlin/Compose 应用，支持 Android 8.0 及以上：真正的 libtorrent 引擎、带节目单的 IPTV、智能体 —— 以及与桌面版一致的暗色品牌。</p>
+        </div>
+        <ul class="fact-list">
+          <li><span class="tick" aria-hidden="true"><svg><use href="#i-check"/></svg></span><span><b>种子：</b> 磁力链接与&nbsp;.torrent 文件、边下边播的顺序下载、暂停/继续、带通知的后台服务、导出到 MediaStore。</span></li>
+          <li><span class="tick" aria-hidden="true"><svg><use href="#i-check"/></svg></span><span><b>IPTV：</b> M3U 播放列表与 Xtream Codes 登录、带 XMLTV「正在播放」的频道浏览、内置播放器播放。</span></li>
+          <li><span class="tick" aria-hidden="true"><svg><use href="#i-check"/></svg></span><span><b>解码：</b> ExoPlayer 带 FFmpeg 音频回退以播放杜比音效，另有 VLC 兼容播放器兜底手机解不了的格式。</span></li>
+          <li><span class="tick" aria-hidden="true"><svg><use href="#i-check"/></svg></span><span><b>智能体：</b> 带已保存任务的对话、可选 AI 服务商与模型，还能在对话里控制种子。</span></li>
+          <li><span class="tick" aria-hidden="true"><svg><use href="#i-check"/></svg></span><span><b>English 与简体中文</b>，自带应用内更新。免费 APK：Android 8.0+，arm64-v8a、armeabi-v7a 与 x86_64。</span></li>
+        </ul>
+      </div>
+    </section>
+    <section class="chapter" id="install" aria-labelledby="install-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">10</span>
+        <div>
+          <p class="kicker">安装</p>
+          <h2 id="install-title">两分钟装好，不需要账号。</h2>
+          <p class="lede">Windows 按用户安装、无需管理员弹窗，每次升级都保留设置。安卓只需一个已签名的 APK。</p>
+        </div>
+      </header>
       <div class="note">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="rgba(238,244,255,0.5)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>
-        <p>智能体开箱即用 —— 内置共享 AI 密钥，随每次发布轮换。
-        想换用自己的密钥或本地模型：<b>设置&nbsp;&rarr;&nbsp;AI 与 API 密钥&nbsp;&rarr;&nbsp;AI 智能体密钥…</b>。</p>
+        <svg aria-hidden="true"><use href="#i-spark"/></svg>
+        <p>智能体开箱即用 —— 内置共享 AI 密钥，随每次发布轮换。想换用自己的密钥或本地模型：<b>设置 → AI 与 API 密钥 → AI 智能体密钥…</b>.</p>
       </div>
       <div class="tabs">
         <div class="tablist" role="tablist" aria-label="选择你的平台">
-          <button class="tab" type="button" role="tab" id="tab-win" aria-controls="panel-win" aria-selected="true">Windows<small>10 / 11 &middot; 64 位</small></button>
+          <button class="tab" type="button" role="tab" id="tab-win" aria-controls="panel-win" aria-selected="true">Windows<small>10 / 11 · 64 位</small></button>
           <button class="tab" type="button" role="tab" id="tab-android" aria-controls="panel-android" aria-selected="false" tabindex="-1">安卓<small>8.0+ &middot; APK</small></button>
         </div>
         <div class="tabpanel" role="tabpanel" id="panel-win" aria-labelledby="tab-win">
           <div class="panel-head">
             <div>
-              <div class="panel-title">Windows 10 / 11 &middot; 64 位</div>
+              <h3 class="panel-title">Windows 10 / 11 · 64 位</h3>
               <div class="panel-sub">v10.1 &middot; 524.6 MB &middot; 按用户安装、无需管理员 &middot; 自动更新</div>
             </div>
             <a class="btn btn-ghost btn-panel" href="/api/download?f=DeepFlux10.1Setup.exe" download>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              下载安装程序
-            </a>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>下载安装程序</a>
           </div>
           <ol class="steps">
-            <li><b>运行安装程序</b> —— 按用户安装、无 UAC 弹窗，升级时
-            保留你的设置。</li>
-            <li>可选：勾选 <b>Jackett 搜索</b> 或 <b>本地 AI 模型</b>。</li>
-            <li>遇到 SmartScreen？<b>更多信息 → 仍要运行</b> —— 构建未签名。</li>
+            <li><b>运行安装程序</b> —— 只为当前用户安装，没有 UAC 弹窗；升级时保留你的设置与密钥。</li>
+            <li>最后一页上，<b>Jackett</b>（种子搜索）与 <b>FlareSolverr</b>（Cloudflare 防护的索引站）的复选框已默认勾选。安装程序还能按需下载一个<b>本地 AI 模型</b>。</li>
+            <li>遇到 SmartScreen？<b>更多信息 → 仍要运行</b> —— 这个构建未签名。</li>
           </ol>
           <details class="verify">
             <summary>校验 sha256</summary>
@@ -986,25 +1588,20 @@
             </div>
           </details>
         </div>
-
         <div class="tabpanel" role="tabpanel" id="panel-android" aria-labelledby="tab-android" hidden>
           <div class="panel-head">
             <div>
-              <div class="panel-title">安卓 8.0+ &middot; APK</div>
+              <h3 class="panel-title">安卓 8.0+ · APK</h3>
               <div class="panel-sub">v1.4.16 &middot; 212.6 MB &middot; arm64-v8a &middot; armeabi-v7a &middot; x86_64</div>
             </div>
             <a class="btn btn-ghost btn-panel" href="/api/download?f=DeepFlux-1.4.16-Android.apk" download>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              下载 APK
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>下载 APK
             </a>
           </div>
           <ol class="steps">
-            <li><b>打开下载好的 APK</b>，在系统询问时允许安装 —— 它不是从
-            Play 商店安装的，所以需要你确认一次。</li>
-            <li>弹出 Play 保护机制警告？选<b>仍要安装</b> —— APK 已签名，
-            只是侧载安装。</li>
-            <li>种子搜索内置 —— 应用会直接通过网络搜索种子，
-            无需任何设置或额外服务。</li>
+            <li><b>打开下载好的 APK</b>，在系统询问时允许安装 —— 它不来自 Play 商店，所以只需确认一次。</li>
+            <li>弹出 Play 保护机制警告？选<b>仍要安装</b> —— APK 已签名，只是侧载安装。</li>
+            <li>种子搜索已内置 —— 应用直接通过网络搜索，无需任何设置或额外服务。</li>
           </ol>
           <details class="verify">
             <summary>校验 sha256</summary>
@@ -1018,30 +1615,42 @@
       </div>
     </section>
 
-    <section class="block" id="trust" aria-label="DeepFlux 如何对待你">
-      <div class="section-head">
-        <div class="kicker">隐私优先设计</div>
-      </div>
+    <section class="chapter" id="trust" aria-labelledby="trust-title">
+      <header class="section-head">
+        <span class="section-index" aria-hidden="true">11</span>
+        <div>
+          <p class="kicker">隐私优先设计</p>
+          <h2 id="trust-title">默认留在本地，开源交给许可证。</h2>
+          <p class="lede">你的文件、历史和密钥都在你自己的机器上。什么会离开它，由你决定 —— 这不是使用软件的代价。</p>
+        </div>
+      </header>
       <div class="pillars">
         <div class="pillar">
-          <div class="mark"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#5bc8f5" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></div>
+          <div class="mark"><svg aria-hidden="true"><use href="#i-shield"/></svg></div>
           <div>
-            <h3>一切都要你批准</h3>
-            <p>安装、删除、下载 —— 敏感操作之前，智能体都会先问你。</p>
+            <h3>闸门由你掌控</h3>
+            <p>敏感工具调用会停在确认预览前，除非你打开 YOLO 模式 —— 打开或关闭都只能由你操作。</p>
           </div>
         </div>
         <div class="pillar">
-          <div class="mark"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#5bc8f5" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
+          <div class="mark"><svg aria-hidden="true"><use href="#i-lock"/></svg></div>
           <div>
             <h3>运行在你的电脑上</h3>
-            <p>文件、历史和密钥都留在本地。匿名使用统计一键关闭。</p>
+            <p>文件、历史、密钥和缓存都留在你的用户目录。唯一的外发信号是匿名使用统计（安装 ID、版本、系统），一个开关就能关掉。</p>
           </div>
         </div>
         <div class="pillar">
-          <div class="mark"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#5bc8f5" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></div>
+          <div class="mark"><svg aria-hidden="true"><use href="#i-key"/></svg></div>
           <div>
             <h3>无需账号，没有锁定</h3>
-            <p>免费。设置可导出为文件，随时带走。</p>
+            <p>免费。把设置导出成口令加密文件，在任何地方导入；没有任何东西绑定到账号。</p>
+          </div>
+        </div>
+        <div class="pillar">
+          <div class="mark"><svg aria-hidden="true"><use href="#i-spark"/></svg></div>
+          <div>
+            <h3>开源，MIT 许可</h3>
+            <p>每一行代码都在 <a href="https://github.com/ex4n1m0/DeepFlux" target="_blank" rel="noopener">GitHub</a>上。审阅它、构建它、fork 它。</p>
           </div>
         </div>
       </div>
@@ -1052,6 +1661,7 @@
         <img class="banner" src="../DeepFlux-rot.webp" alt="DeepFlux 徽标">
       </div>
     </section>
+<!--MAIN-->
   </main>
 
   <footer class="social">
@@ -1070,30 +1680,29 @@
       </a>
     </div>
     <a class="listed" href="https://worthatap.com/apps/deepflux" target="_blank" rel="noopener"><img src="../listed-worthatap.svg" alt="收录于 Worth a Tap" width="228" height="56"></a>
-    <p class="fineprint">&copy; 2026 DeepFlux &middot; deepflux.space &middot; <a href="privacy.html" style="color:inherit">隐私政策</a></p>
+    <p class="fineprint">&copy; 2026 DeepFlux &middot; deepflux.space &middot; <a href="privacy.html">隐私政策</a></p>
   </footer>
 
   <script>
-    window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
-  </script>
-  <script defer src="/_vercel/insights/script.js"></script>
-  <script>
-    // 实时在线人数 + 下载计数（数据来自 /api/stats，背后的 Upstash
-    // 计数器）。统计不可用时整体隐藏。
+    // Live "users online" + download counter, fed by /api/stats (presence set
+    // behind it). Hidden entirely while stats are unavailable; skipped on a
+    // local file:// open, where a fetch can only fail.
     (function () {
       var el = document.getElementById('live');
+      if (!el || location.protocol === 'file:') return;
       function refresh() {
         fetch('/api/stats', { cache: 'no-store' })
           .then(function (r) { return r.json(); })
           .then(function (s) {
             var bits = [];
             if (typeof s.online === 'number' && s.online > 0) {
-              bits.push('<span class="dot"></span>' + s.online + ' 人在线');
+              bits.push('<span class="dot"></span>' + s.online +
+                        ' 人在线');
             }
             if (typeof s.downloads === 'number' && s.downloads > 0) {
-              bits.push(s.downloads.toLocaleString('zh-CN') + ' 次下载');
+              bits.push(s.downloads.toLocaleString('en-US') + ' 次下载');
             }
-            if (bits.length) { el.innerHTML = bits.join(' &nbsp;·&nbsp; '); el.hidden = false; }
+            if (bits.length) { el.innerHTML = bits.join(' &nbsp;&middot;&nbsp; '); el.hidden = false; }
             else { el.hidden = true; }
           })
           .catch(function () { el.hidden = true; });
@@ -1103,64 +1712,7 @@
     })();
 
     (function () {
-      // 示例提问：点击复制一条现成的智能体指令。
-      document.querySelectorAll('.prompt').forEach(function (btn) {
-        var label = btn.textContent;
-        btn.addEventListener('click', function () {
-          var done = function () {
-            btn.textContent = '已复制 \u2713';
-            setTimeout(function () { btn.textContent = label; }, 1600);
-          };
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(btn.dataset.prompt).then(done, done);
-          } else {
-            var ta = document.createElement('textarea');
-            ta.value = btn.dataset.prompt;
-            document.body.appendChild(ta);
-            ta.select();
-            try { document.execCommand('copy'); } catch (err) {}
-            document.body.removeChild(ta);
-            done();
-          }
-        });
-      });
-    })();
-
-    (function () {
-      // 安卓访客：APK 按钮提前成为主按钮，导航下载按钮也指向它。
-      var ua = navigator.userAgent;
-      if (/Android/i.test(ua)) {
-        var ap = document.getElementById('dl-android');
-        var pr = document.getElementById('dl-primary');
-        if (ap && pr && ap !== pr) {
-          pr.parentNode.insertBefore(ap, pr);
-          ap.classList.remove('btn-ghost'); ap.classList.add('btn-primary');
-          pr.classList.remove('btn-primary'); pr.classList.add('btn-ghost');
-          var navA = document.querySelector('nav.top a.btn[href^="/api/download"]');
-          if (navA) navA.href = ap.href;
-        }
-        return;
-      }
-    })();
-
-    // 语言下拉：点击组件外部或按 Esc 收起（焦点回到触发按钮）。
-    (function () {
-      document.querySelectorAll('details.lang').forEach(function (d) {
-        document.addEventListener('click', function (e) {
-          if (d.open && !d.contains(e.target)) d.removeAttribute('open');
-        });
-        d.addEventListener('keydown', function (e) {
-          if (e.key === 'Escape' && d.open) {
-            d.removeAttribute('open');
-            var s = d.querySelector('summary');
-            if (s) s.focus();
-          }
-        });
-      });
-    })();
-
-    (function () {
-      // 安装标签页：ARIA 模式 + 方向键切换。
+      // Install tabs: ARIA pattern with roving tabindex + arrow keys.
       var TABS = ['win', 'android'];
       var initial = 'win';
       if (location.hash.indexOf('#install-') === 0) {
@@ -1191,26 +1743,131 @@
     })();
 
     (function () {
-      // 校验和复制按钮。
+      // Copy-to-clipboard helper: checksums and prompt chips.
+      function copyText(text, done) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done, done);
+          return;
+        }
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); } catch (err) {}
+        document.body.removeChild(ta);
+        done();
+      }
       document.querySelectorAll('[data-copy]').forEach(function (btn) {
+        var label = btn.textContent;
         btn.addEventListener('click', function () {
-          var done = function () {
-            btn.textContent = '已复制 \u2713';
-            setTimeout(function () { btn.textContent = '复制'; }, 1600);
-          };
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(btn.dataset.copy).then(done, done);
-          } else {
-            var ta = document.createElement('textarea');
-            ta.value = btn.dataset.copy;
-            document.body.appendChild(ta);
-            ta.select();
-            try { document.execCommand('copy'); } catch (err) {}
-            document.body.removeChild(ta);
-            done();
+          copyText(btn.dataset.copy, function () {
+            btn.textContent = '已复制';
+            setTimeout(function () { btn.textContent = label; }, 1600);
+          });
+        });
+      });
+      document.querySelectorAll('.prompt').forEach(function (btn) {
+        var label = btn.textContent;
+        btn.addEventListener('click', function () {
+          copyText(btn.dataset.prompt, function () {
+            btn.textContent = '已复制';
+            setTimeout(function () { btn.textContent = label; }, 1600);
+          });
+        });
+      });
+    })();
+
+    (function () {
+      // Android visitors: the APK becomes the first, primary button and the
+      // nav Download pill points at it.
+      if (!/Android/i.test(navigator.userAgent)) return;
+      var ap = document.getElementById('dl-android');
+      var pr = document.getElementById('dl-primary');
+      if (ap && pr && ap !== pr) {
+        pr.parentNode.insertBefore(ap, pr);
+        ap.classList.remove('btn-ghost'); ap.classList.add('btn-primary');
+        pr.classList.remove('btn-primary'); pr.classList.add('btn-ghost');
+        var navA = document.querySelector('nav.top a.btn[href^="/api/download"]');
+        if (navA) navA.href = ap.href;
+      }
+    })();
+
+    (function () {
+      // Language dropdown: close on outside click or Escape.
+      document.querySelectorAll('details.lang').forEach(function (d) {
+        document.addEventListener('click', function (e) {
+          if (d.open && !d.contains(e.target)) d.removeAttribute('open');
+        });
+        d.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && d.open) {
+            d.removeAttribute('open');
+            var s = d.querySelector('summary');
+            if (s) s.focus();
           }
         });
       });
+    })();
+
+    (function () {
+      // Section navigation: highlight the section in view and grow the top
+      // hairline with reading progress.
+      var links = Array.prototype.slice.call(document.querySelectorAll('a.navlink[href^="#"]'));
+      var bar = document.getElementById('scrollProgress');
+      // every chapter section, not only the ones in the nav: a section with
+      // no nav entry (#index, #around...) clears the highlight instead of
+      // leaving the previous link lit.
+      var sections = Array.prototype.slice.call(document.querySelectorAll('main section[id]'));
+      var ticking = false;
+      function update() {
+        ticking = false;
+        var y = window.scrollY || document.documentElement.scrollTop || 0;
+        var max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+        if (bar) bar.style.transform = 'scaleX(' + Math.min(1, Math.max(0, y / max)).toFixed(4) + ')';
+        var current = '';
+        sections.forEach(function (sec) {
+          if (sec.getBoundingClientRect().top <= 140) current = sec.id;
+        });
+        links.forEach(function (a) {
+          if (current && a.getAttribute('href') === '#' + current) a.setAttribute('aria-current', 'true');
+          else a.removeAttribute('aria-current');
+        });
+      }
+      function queue() {
+        if (!ticking) { ticking = true; requestAnimationFrame(update); }
+      }
+      window.addEventListener('scroll', queue, { passive: true });
+      window.addEventListener('resize', queue);
+      update();
+    })();
+
+    (function () {
+      // Toolbox filter: narrows the 100 tool names as you type.
+      var input = document.getElementById('toolFilter');
+      if (!input) return;
+      var groups = Array.prototype.slice.call(document.querySelectorAll('.tool-group'));
+      var count = document.getElementById('toolCount');
+      var empty = document.getElementById('toolEmpty');
+      var total = 0;
+      groups.forEach(function (g) { total += g.querySelectorAll('li').length; });
+      function apply() {
+        var q = input.value.trim().toLowerCase();
+        var shown = 0;
+        groups.forEach(function (g) {
+          var items = g.querySelectorAll('li');
+          var n = 0;
+          items.forEach(function (li) {
+            var hit = !q || li.textContent.toLowerCase().indexOf(q) !== -1;
+            li.hidden = !hit;
+            if (hit) n++;
+          });
+          g.hidden = n === 0;
+          shown += n;
+        });
+        if (count) count.textContent = q ? (shown + ' / ' + total + ' 个工具') : (total + ' 个工具');
+        if (empty) empty.hidden = shown !== 0;
+      }
+      input.addEventListener('input', apply);
+      apply();
     })();
   </script>
 </body>

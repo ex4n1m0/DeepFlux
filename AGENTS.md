@@ -427,6 +427,51 @@
   patch `dlmgr.http_client.validate_public_url` for 127.0.0.1 targets, and
   NO graceful close after the grabs (engine teardown hung for minutes).
   Retake both languages after any major UI change so the site stays honest.
+  SITE REDESIGN (2026-12-29, owner: "do a deep review of the website and make
+  sure to highlight all the capabilities... all tabs... everything"):
+  `website/deepflux/index.html` (EN) and `zh/index.html` were rebuilt around
+  the 10.1 release — same brand (dark canvas, cyan→violet glow, Space
+  Grotesk + Inter, the same wordmark art), new structure: hero → real-capture
+  Download figure → stat band (100 / 7 / 1,754 / 16 / 0) → 00 "workspaces"
+  grid (7 tabs + a get button) → 01 Agent (Agent capture, 6 cards, the
+  100-tool "toolbox" details with a live filter) → 02 Play 10.1 (New-in-10.1
+  band + 10 cards) → 03 Download → 04 Browse → 05 Local AI & voice → 06
+  Around the app (Command, Room, System Health, settings, backup, updates) →
+  07 the full index (every capability, tab by tab, balanced CSS columns) →
+  08 Under the hood (spec table) → 09 Android → 10 Install → 11 Privacy →
+  closing mark → footer. INVARIANTS the site checker + verify_release_101
+  depend on (keep them): the install panel markup + indentation (the block
+  regex ends at a line of 8 spaces + </div>), tab ids/order (tab-win,
+  tab-android), `var TABS = ['win', 'android']`, ids dl-primary/dl-android,
+  and per page exactly 3 exe-name links + 2 sha occurrences (one in <code>,
+  one in data-copy) + 2 apk links + 2 apk sha; "v10.1 &middot; 524.6 MB" and
+  "v10.1 &middot; Windows" each once; no "10.0" substring and none of the
+  Linux-retire words anywhere (check_site_100.py LEFTOVER regex).
+  The zh page is a full translation generated from the EN page by a scratch
+  script (%TEMP%\df_site\zh_map.py + zh_build.py: structural path swaps +
+  text/attr token map + CJK/Latin spacing + &nbsp; before .strm/.torrent so
+  a wrapped line never starts with a period). Edit EN first, rebuild, read
+  the leftover list, and keep the &middot; entities in the zh meta and
+  panel-sub lines.
+  Images: the four shot-*-en/zh.webp were RE-CAPTURED 2026-12-29 from the
+  10.1 build (scratch _site_shots_task.py = _site_shots.py + a staged saved
+  task via _ensure_task/_save_current_session; run with USERPROFILE/HOME and
+  DF_AGENT_SESSIONS redirected to a temp dir — unredirected it loaded the
+  owner's real task "hello" into the sidebar). They are 1700x1000 now.
+  DeepOG7.jpg (1200x630, composed from DeepFluxNov2026.webp + Bahnschrift)
+  is the new og:image / twitter:image; DeepOG6.jpg stays unused in the dir.
+  The Vercel insights tag is gone (see the note below).
+  Design checks (2026-12-29): Playwright is not installed here — `npm install
+  playwright-core` into a temp dir and NODE_PATH lets `node scripts/audit.mjs
+  <page> 1440,390 --baseline <old page> --project` run with system Chrome:
+  must-fix 0 on EN and zh (the zh page's remaining localPath hits are the
+  inherited `../` asset paths of the baseline). A scratch playwright-core
+  driver (operate.mjs) exercised tabs, copy, prompt chips, toolbox filter
+  (100→17→empty→100), language menu, scrollspy, Android UA swap and 390px
+  overflow: 22/22 both languages. A pages-only change ships the HTML to the
+  VM via the vm_sync script — no Vercel deploy while the installer is
+  untouched (dl.deepflux.space keeps its copy of the previous pages; it is
+  not linked).
   macOS (since 4.7, 2026-09-17, RETIRED from the site 2026-09-24): the page also carried
   `DeepFlux-<X>-macOS-arm64.dmg` — fetch it from the CI artifact
   (`gh run download <run-id> -n "DeepFlux-<X>-macOS-arm64" -D <tmp>`), move
@@ -439,8 +484,11 @@
   same `/api/download?f=…` counter (download.js's FILE_RE accepts the dmg
   pattern); the smartscreen note covered Gatekeeper (right-click → Open).
   Vercel Web Analytics is enabled on the project (dashboard toggle or CLI ≥59
-  `vercel project web-analytics`) — the static page carries the
-  `/_vercel/insights/script.js` tag; don't remove it. If the CLI reports
+  `vercel project web-analytics`) — the static page carried the
+  `/_vercel/insights/script.js` tag. REMOVED 2026-12-29: since the site is
+  served from the VM that path answers 404 (the VM serves only the site's own
+  files), so the tag was a dead request on every page view. Do not re-add it
+  unless the site is served by Vercel again. If the CLI reports
   "No existing credentials found", `vercel login` (device-code flow, user
   clicks Verify in the browser) fixes it — non-interactive shells work.
   `vercel --prod --yes` may fail with "Not authorized" even while
