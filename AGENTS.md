@@ -4417,7 +4417,13 @@
   same day: "now make this website also much more simple without the image"):
   onlyhumans.deepflux.space/ is now a minimal page — text wordmark, one
   tagline, one Join button, no images; the old rooms.html copy stays on
-  /rooms. GATE RANDOM WORD (owner, same day): the /join gate is stacked —
+  /rooms. TECHNICAL DETAILS PAGE (owner, same day: "i miss the technical
+  information, add one button to this page that will open another page with
+  all the technical details"): the landing has a "Technical details" button
+  → /details — the how-it-works, the security cards, the encryption/key-
+  stack write-up, the hub table + API + mail budgets and the FAQ, content
+  recovered from the original site's index.html in the git mirror.
+  GATE RANDOM WORD (owner, same day): the /join gate is stacked —
   name on top, word below (Copy button inside its right edge), Enter below,
   "Create random room name" under it, all the same width; the generator
   makes a crypto-random 12-character word (upper+lower+digit+symbol, no
