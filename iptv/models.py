@@ -5,8 +5,9 @@ worker threads and unit tests without a running GUI.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
-from typing import Dict, List
+from typing import Any, Dict, List
 
 
 # Content sections (top-level grouping).
@@ -170,3 +171,38 @@ def make_id(source_id: str, *parts: str) -> str:
 
     raw = source_id + "|" + "|".join(p for p in parts if p)
     return source_id + "::" + hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+_REMOTE_SCHEMES = ("http://", "https://")
+
+
+def item_address(item: Any, source: Any = None) -> str:
+    """The address an entry comes from, for DISPLAY: the containing folder
+    for a local file, the URL for a remote one.
+
+    An Xtream URL carries the account's login inside its path — the
+    username and password are masked with •••, so the address is safe to
+    look at and to copy (the sharing rule: a provider address is never
+    handed out complete, and an Xtream one is the account itself)."""
+    url = str(getattr(item, "url", "") or "")
+    if not url:
+        return ""
+    kind = str(getattr(source, "kind", "") or "")
+
+    def _folder_of(path: str) -> str:
+        # dirname() keeps a trailing separator on UNC shares ("\\\\host\\x\\")
+        # — trim it for display, never to nothing.
+        return os.path.dirname(path).rstrip("/\\") or path
+
+    if kind == "local_folder":
+        return _folder_of(url)
+    lower = url.lower()
+    if not lower.startswith(_REMOTE_SCHEMES):
+        # A local path in an m3u list (or anywhere else): show its folder.
+        return _folder_of(url)
+    if kind == "xtream":
+        for secret in (str(getattr(source, "username", "") or ""),
+                       str(getattr(source, "password", "") or "")):
+            if secret:
+                url = url.replace(secret, "•••")
+    return url

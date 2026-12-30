@@ -71,7 +71,11 @@ LABELS = {
 MAX_REDIRECTS = 5
 CONNECT_TIMEOUT = 8.0      # seconds to establish a connection
 READ_TIMEOUT = 6.0         # seconds to wait for the next piece of data
-TOTAL_TIMEOUT = 15.0       # whole check, redirects included
+TOTAL_TIMEOUT = 25.0       # whole check, redirects included. The player waits
+                           # ~60 s for a slow stream to start; the checker must
+                           # not call one dead for taking 16 s to send its first
+                           # piece (2026-12-30: was 15 s — too strict, slow
+                           # CDNs played fine but read "no answer in time")
 MAX_BYTES = 64 * 1024      # read from a stream before it is closed
 READ_CHUNK = 4096          # bytes per read — a read waits for its whole piece, so a
                            # slow stream (a 32 kbps radio sends 4 KB/s) must not wait
@@ -427,10 +431,38 @@ def probe(url: str, headers: Optional[Dict[str, str]] = None,
 # -- classification ---------------------------------------------------------------
 
 def _looks_like_html(body: bytes, content_type: str) -> bool:
-    if content_type in ("text/html", "application/xhtml+xml"):
-        return True
+    """HTML by its own bytes first.
+
+    The PLAYER trusts the bytes and ignores the header, so the checker must
+    too: a provider that mislabels a stream ``text/html`` (a broken header
+    on a real TS/HLS answer) plays fine, and must not read "blocked". The
+    content type only counts when the bytes prove nothing either way — a
+    short non-stream answer on an HTML type."""
     head = body[:512].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
-    return head.startswith((b"<!doctype", b"<html", b"<?xml", b"<"))
+    if head.startswith((b"<!doctype", b"<html", b"<?xml", b"<")):
+        return True
+    return (content_type in ("text/html", "application/xhtml+xml")
+            and bool(body) and not _is_stream_body(body))
+
+
+def _is_stream_body(data: bytes) -> bool:
+    """The bytes look like one of the container/stream formats the players
+    open. Keep in sync with ``_sniff`` (the same signatures)."""
+    if len(data) >= 3 * 188 and data[0] == 0x47 and data[188] == 0x47 and data[376] == 0x47:
+        return True
+    if data[4:8] == b"ftyp":
+        return True
+    if data[:4] == b"\x1a\x45\xdf\xa3":
+        return True
+    if data[:4] in (b"RIFF", b"RIFX") and data[8:12] in (b"AVI ", b"WAVE"):
+        return True
+    if data[:4] == b"OggS":
+        return True
+    if data[:3] == b"ID3" or (len(data) > 2 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0):
+        return True
+    if data[:7] == b"#EXTM3U":
+        return True
+    return False
 
 
 def _is_dash_manifest(body: bytes, content_type: str) -> bool:
@@ -494,8 +526,10 @@ def _classify(p: _Probe) -> Verdict:
     # WHAT came back is judged before how much of it: an error document and
     # a small playlist are both short, and neither is "no data".
     head = body[:512].lstrip(b"\xef\xbb\xbf \t\r\n")
-    if p.content_type == "application/json" or (
-            head[:1] in (b"{", b"[") and p.content_type in ("", "text/plain")):
+    # JSON by its own bytes — the header may mislabel anything (a broken
+    # "application/json" on a real stream must not read "blocked": the
+    # player ignores it, so the checker does too).
+    if head[:1] in (b"{", b"["):
         return Verdict(BLOCKED, status, latency, len(body), "server sent JSON, not a stream")
     if body[:7] == b"#EXTM3U":
         return Verdict(OK, status, latency, len(body), "HLS playlist")

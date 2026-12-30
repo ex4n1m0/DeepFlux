@@ -3935,6 +3935,63 @@ def test_grid_live_tiles_show_now_playing(tmp_path):
     mgr.shutdown()
 
 
+def test_grid_tiles_show_the_entry_address(tmp_path):
+    """The address line under each poster (owner request 2026-12-30): the URL
+    for a remote entry with the Xtream login masked, the folder for a local
+    file."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from gui.iptv_tab import ContentGrid, _ADDRESS_ROLE
+
+    src = PlaylistSource(id="s1", name="S", kind="xtream",
+                         username="user123", password="hunter2")
+    mgr = IPTVManager(sources=[src], tmdb_api_key="", data_dir=str(tmp_path))
+    pl = Playlist(source_id="s1")
+    pl.channels = [
+        Channel(id="s1::a", name="CNN",
+                url="http://host:8080/live/user123/hunter2/42.ts",
+                section=SECTION_LIVE),
+        Channel(id="s1::b", name="Local", url=r"D:\Videos\x.mkv",
+                section=SECTION_LIVE),
+    ]
+    mgr._playlists["s1"] = pl
+    mgr._active_source_id = "s1"
+    grid = ContentGrid(mgr)
+    try:
+        grid.set_items(pl.channels)
+        assert grid.item(0).data(_ADDRESS_ROLE) == (
+            "http://host:8080/live/\u2022\u2022\u2022/\u2022\u2022\u2022/42.ts")
+        assert grid.item(1).data(_ADDRESS_ROLE) == r"D:\Videos"
+    finally:
+        mgr.shutdown()
+
+
+def test_detail_panel_shows_the_entry_address(tmp_path):
+    """The info panel's Address line: masked Xtream URL; the folder for a
+    local file. Plain text — it is provider text, whatever it holds."""
+    app = _qt_app()
+    from PySide6.QtCore import Qt
+    from gui.iptv_tab import DetailPanel
+
+    src = PlaylistSource(id="s1", name="S", kind="xtream",
+                         username="user123", password="hunter2")
+    mgr = IPTVManager(sources=[src], tmdb_api_key="", data_dir=str(tmp_path))
+    panel = DetailPanel(mgr, None, None)
+    try:
+        ch = Channel(id="s1::a", name="CNN",
+                     url="http://host:8080/live/user123/hunter2/42.ts")
+        panel._set_address(ch)
+        assert panel.address_lbl.text() == (
+            "Address: http://host:8080/live/\u2022\u2022\u2022/\u2022\u2022\u2022/42.ts")
+        local = Channel(id="s1::b", name="B", url=r"D:\Videos\x.mkv")
+        panel._set_address(local)
+        assert panel.address_lbl.text() == r"Address: D:\Videos"
+        assert panel.address_lbl.textFormat() == Qt.PlainText
+    finally:
+        mgr.shutdown()
+
+
 # ---------------------------------------------------------------------------
 # Channel logos: artwork download hardening + iptv-org name matching
 # ---------------------------------------------------------------------------
@@ -11796,7 +11853,8 @@ def test_stream_check_page_lists_answers_and_tells_the_view(tmp_path):
             dlg = IPTVStreamCheckDialog(tab._config, None, manager=mgr, source_id="a")
             dlg.health_changed.connect(lambda: told.append("changed"))
             assert dlg.source.count() == 2 and dlg.source.currentData() == "a"
-            assert (dlg.live_n.value(), dlg.vod_n.value()) == (100, 20)
+            assert (dlg.live_n.value(), dlg.vod_n.value()) == (500, 100)
+            assert dlg.live_n.maximum() == 100000 and dlg.vod_n.maximum() == 100000
             assert dlg.table.columnCount() == 5 and dlg.deep.isChecked() is False
             dlg.live_n.setValue(10)
             dlg.vod_n.setValue(0)
@@ -11880,6 +11938,41 @@ def test_stream_check_page_lists_answers_and_tells_the_view(tmp_path):
             release.set()
             _spin_until(app, lambda: not mgr.stream_check_running())
         assert cancel.call_count == 1
+    finally:
+        if dlg is not None:
+            _close_dialog(dlg)
+        _close_tab(tab)
+
+
+def test_stream_check_page_big_run_lists_problems_only(tmp_path):
+    """2026-12-30: a run planned over LIST_PROBLEMS_ONLY_OVER entries lists
+    only problem rows — a 100,000-row table of OK entries would freeze the
+    page. The counts stay complete and the status line says how many OK
+    answers were not listed."""
+    app = _qt_app()
+    from gui.iptv_settings_dialog import IPTVStreamCheckDialog
+    from iptv import health
+    tab, items = _tab_with_health(tmp_path)
+    mgr = tab._manager
+    mgr._stream_health["a"] = {}
+    dlg = None
+    try:
+        def mixed(item, *a, **k):
+            if item is items[0]:
+                return health.Verdict(health.DEAD, detail="no answer in time")
+            return health.Verdict(health.OK, 200, 5, "MPEG-TS stream")
+        with mock.patch.object(health, "check_item", side_effect=mixed):
+            dlg = IPTVStreamCheckDialog(tab._config, None, manager=mgr, source_id="a")
+            dlg.live_n.setValue(dlg.LIST_PROBLEMS_ONLY_OVER + 1)
+            dlg.vod_n.setValue(0)
+            dlg._start(False)
+            _spin_until(app, lambda: not dlg._running)
+        # Only the dead entry is listed; every answer is still counted.
+        assert dlg.table.rowCount() == 1
+        assert dlg.table.item(0, 1).text() == "Dead"
+        assert "OK not listed" in dlg.status_lbl.text()
+        assert mgr.stream_health_summary("a")["checked"] == len(items)
+        assert mgr.stream_health_summary("a")["counts"][health.OK] == len(items) - 1
     finally:
         if dlg is not None:
             _close_dialog(dlg)
@@ -13662,3 +13755,81 @@ def test_a_tab_built_while_the_config_says_on_shares_from_the_start(tmp_path, mo
     finally:
         _close_tab(tab)
     assert sharing.current() is None
+
+
+class _GridFakeSignal:
+    def connect(self, fn):
+        self.handler = fn
+
+
+class _GridFakeAction:
+    def __init__(self, label):
+        self.label = label
+        self.enabled = True
+        self.triggered = _GridFakeSignal()
+
+    def setEnabled(self, on):
+        self.enabled = on
+
+
+class _GridFakeMenu:
+    instances = []
+
+    def __init__(self, *args, **kwargs):
+        self.actions = []
+        self.submenus = []
+        _GridFakeMenu.instances.append(self)
+
+    def addAction(self, label):
+        act = _GridFakeAction(label)
+        self.actions.append(act)
+        return act
+
+    def addMenu(self, label):
+        sub = _GridFakeMenu()
+        sub.label = label
+        self.submenus.append(sub)
+        return sub
+
+    def exec(self, *_args):
+        return None
+
+
+def test_poster_menu_offers_matrix_slots(monkeypatch):
+    app = _qt_app()
+    """Right-click a channel/movie poster: "Play in matrix slot" lists the
+    CURRENT matrix's positions (A1, B2…) and assigns into them. No matrix
+    showing → a disabled hint. A series has no stream of its own → no slots."""
+    import gui.iptv_tab as tab
+    from gui.iptv_tab import ContentGrid
+    from types import SimpleNamespace
+
+    _GridFakeMenu.instances = []
+    monkeypatch.setattr(tab, "QMenu", _GridFakeMenu)
+    grid = ContentGrid(SimpleNamespace())
+    ch = Channel(id="s1::a", name="CNN", url="http://x/cnn.ts")
+
+    # A 2×2 matrix is showing: its four positions, rows A–B, columns 1–2.
+    fake_grid = SimpleNamespace(tiles=[object()] * 4, cols=2,
+                                assign_stream=mock.Mock())
+    grid.set_matrix_provider(lambda: fake_grid)
+    menu, _play, _fav, _dl = grid._menu_for_item(ch)
+    sub = next(s for s in menu.submenus if s.label == "Play in matrix slot")
+    assert [a.label for a in sub.actions] == ["A1", "A2", "B1", "B2"]
+    # Picking A1 assigns the clicked item to tile 0.
+    sub.actions[0].triggered.handler()
+    fake_grid.assign_stream.assert_called_once_with(fake_grid.tiles[0], ch)
+
+    # No matrix showing: the submenu says so and offers nothing clickable.
+    _GridFakeMenu.instances = []
+    grid.set_matrix_provider(lambda: None)
+    menu, _play, _fav, _dl = grid._menu_for_item(ch)
+    sub = next(s for s in menu.submenus if s.label == "Play in matrix slot")
+    assert [a.label for a in sub.actions] == ["Turn on a matrix layout first (▦)"]
+    assert sub.actions[0].enabled is False
+
+    # A series: no matrix submenu at all.
+    _GridFakeMenu.instances = []
+    ser = Series(id="s1::ser", name="Show", url="http://x/ser")
+    menu, _play, _fav, _dl = grid._menu_for_item(ser)
+    assert all(s.label != "Play in matrix slot" for s in menu.submenus)

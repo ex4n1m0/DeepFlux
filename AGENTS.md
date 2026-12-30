@@ -720,6 +720,90 @@
   old file → `vercel --prod --yes --scope timedivision`, and now ALSO
   write `latest-linux.json` (version/file/size/sha256 of the deployed
   AppImage) for the auto-updater.
+- WINDOWS RELEASE 10.2 (2026-12-30; owner, after testing the whole stack
+  locally across three app launches: "version bump and the full release
+  ritual"). Five feature stacks from one session, then the four-step
+  two-place release. The rules the features add are the DURABLE ones under
+  Conventions / the new paragraphs below this bullet's site notes:
+  * THE FEATURES: (1) torrents Downloading/Seeding sub-tabs in the Download
+    tab (state-based split; Seeding shows Ratio/Uploaded/Seed Time),
+    per-torrent super-seeding mode (libtorrent super_seeding flag) and
+    per-torrent upload limits — both persist through the existing resume
+    export (verified empirically; pinned by a resume-roundtrip test), agent
+    tools set_super_seeding/set_torrent_upload_limit. (2) Stream check:
+    verdicts judged by body bytes BEFORE Content-Type (a stream mislabeled
+    text/html or application/json plays fine and must not read "blocked" —
+    the player trusts the bytes, so the checker does), TOTAL_TIMEOUT
+    15→25 s (slow CDNs the player waits ~60 s for no longer read "no answer
+    in time"), check-page ranges 0–100000 (defaults 500 live / 100 movies),
+    manager cap 500→100_000, health pool 3→8 workers, runs planned over
+    1000 entries list only problem rows (counts complete; status line says
+    how many OK were not listed). (3) Every Play-tab poster shows its
+    address — iptv/models.item_address(): the containing folder for a local
+    file, the URL for remote, Xtream username/password masked with ••• —
+    as the tile's third dim line (names elide to one line now; full name in
+    the tooltip) and as a selectable "Address: …" line in the info panel.
+    (4) Multiview slot assignment BOTH directions: right-click a tile
+    (empty OR occupied — assignment replaces, GridTile.assign handles the
+    swap) → "Assign IPTV channel…" opens ChannelPickDialog which opens ON
+    the content window (active source's listed_items, live then movies,
+    BROWSE_CAP 500 + "use search" note; series never offered); and
+    right-click a channel/movie POSTER → "Play in matrix slot ▸" lists the
+    CURRENT matrix's positions (A1…D4 by rows/cols) and assigns into that
+    slot via MultiViewGrid.assign_stream — the provider returns the grid
+    only while it is showing (a hidden leftover grid must not take
+    assignments), a disabled "Turn on a matrix layout first (▦)" item
+    otherwise. (5) The startup "Would you like to restore them?" torrents
+    prompt is GONE — _check_incomplete_torrents always restores (owner:
+    "assume it is always yes").
+  * GATE: the thirteen chunks under a redirected home — 2,162 passed / 2
+    skipped / 0 failed (the g and m chunks pass and hang at process exit,
+    the documented teardown race — reaped after their verdicts).
+    verify_boot BOOT OK. TEETH: all 18 mutants_iptv7_*.py lists, ALL
+    MUTANTS KILLED on the final code (health, manager×4, dialog, tab,
+    multiview, main_window, alternates, catalog, config, export, player,
+    sharing, tools, tools_share, visibility).
+  * BUILD: the 10.1 toolchain (PyInstaller 6.22.3). The bundle is 10.1's
+    third-party set exactly: the same 5,320 files, only DeepFlux.exe
+    resized (27,193,464 bytes; the build's one ERROR line is the known
+    benign fake_useragent hidden-import). Jackett pin v0.25.295 →
+    v0.25.360 (asset digests equal GitHub's).
+  * PACKAGED CHECKS (scratch profile): --help; --cli with stdin closed;
+    --ytdlp-selfcheck (ok, 2026.12.06, 1,754 extractors; side file removed
+    again); the mini window "DeepFlux Mini 10.2"; the full app "DeepFlux
+    10.2 - AI Deep Search"; no process left.
+  * ISCC: `DeepFlux10.2Setup.exe` 524,734,476 bytes, sha256
+    `aac7d3a1efffd73afac2db2860a89662f7549080920f439c40f27344ce54d986`
+    (page line "524.7 MB").
+  * SITE — the four steps, on the CURRENT three-page site (since
+    2026-12-29 the landing is minimal index.html + the story in
+    details.html + zh/index.html — the per-page invariants differ: index
+    has 1 exe link + 1 apk link and nothing else versioned; details and zh
+    have 3 exe links, 2 shas, the size + hero lines, ~17 version mentions
+    each). Scripts: `_gate99/release_102.py` (dry run first; every number
+    computed; the wholesale 10.1→10.2 replace covers the nav/caption
+    mentions the old four-string table did not), `_gate99/
+    vm_sync_site_102.py` (FILES = index, details, zh/index, latest.json;
+    the VM was hash-for-hash in the repo's pre-release state), `_gate99/
+    verify_release_102.py` — 44 of 44 live checks green (apex pinned,
+    feed served + parsed, 302→302→edge 200/206, the whole installer
+    downloaded back byte-for-byte, both other feeds and the APK untouched,
+    all three pages byte-identical to the repo's). Two of the checks'
+    downloads are in the public counter. The edge deploy (vercel --prod
+    --yes --scope timedivision) again did NOT move the apex (read back:
+    resolves to the VM, Server: Caddy).
+  * Rollback: the 10.1 installer (hash verified against its feed) is in
+    `%USERPROFILE%\Documents\DeepFlux-backup\`; the pages and feed that
+    were live are on the VM in `/root/df-site-backup-2026-12-30/` and in
+    git.
+  * LESSONS of the release (do not re-derive): the release scripts'
+    page-edit tables are per-STRUCTURE — after the minimal-landing
+    redesign the pages carry ~19 "10.1" mentions each (nav, captions, alt
+    texts) beyond the four canonical strings; a wholesale replace plus
+    per-page count assertions is the right shape. The recorded-VM-hashes
+    file must be normalized (no "./" prefixes) to match vm_sync's live
+    parser — an unnormalized `find . -exec sha256sum` capture fails every
+    lookup with "recorded None".
 - WINDOWS RELEASE 10.1 (2026-12-28; owner: "bump the version and run
   locally for me to test", then after the test "ok this can be deployed,
   look into the other session DeepMulti to clarify where to deploy to"):
@@ -1090,7 +1174,9 @@
     once for the connection). The check_url screen runs BEFORE the top-level
     request, and `probe` has the same two checks because a thorough check's
     variant playlist and first segment reach `probe` alone. A hard total
-    deadline (15 s) is enforced by a watchdog that shuts the socket
+    deadline (25 s since 2026-12-30, was 15 s — too strict: slow CDNs the
+    player happily waits for read "no answer in time") is enforced by a
+    watchdog that shuts the socket
     (`cut_response`): per-read timeouts alone let a trickling server hold a
     worker for hours. The AGENT's check never enters the user's network
     (`allow_private=False, by_agent=True`) and has a 60 s cooldown between

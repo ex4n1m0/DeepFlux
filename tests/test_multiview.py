@@ -915,3 +915,123 @@ def test_dispose_defers_widget_deletion_until_destroys_finish(
         _time.sleep(0.05)
         qapp.processEvents()
     assert deleted  # deferred delete fired once the threads exited
+
+
+# ---------------------------------------------------------------------------
+# Content-window picker + occupied-tile reassignment (owner request 2026-12-30)
+# ---------------------------------------------------------------------------
+
+class _PickManager:
+    """The manager surface ChannelPickDialog touches."""
+
+    def __init__(self, items):
+        from iptv.models import Playlist
+        self._items = items
+        self.pl = Playlist(source_id="s1")
+
+    def current_playlist(self):
+        return self.pl
+
+    def listed_items(self, source_id):
+        assert source_id == "s1"
+        return self._items
+
+    def search(self, text):
+        from iptv.models import Channel, SECTION_LIVE
+        return {SECTION_LIVE: [Channel(id="s1::hit", name=f"Hit {text}",
+                                       url="http://x/hit.ts", section=SECTION_LIVE)]}
+
+
+def test_picker_opens_on_the_content_window_and_picks(qapp):
+    from gui.multiview import ChannelPickDialog
+    from iptv.models import Channel, Movie, Series, SECTION_LIVE, SECTION_MOVIES, SECTION_SERIES
+    items = [
+        Channel(id="s1::a", name="News", url="http://x/news.ts", section=SECTION_LIVE),
+        Movie(id="s1::m", name="Film", url="http://x/film.mkv", section=SECTION_MOVIES),
+        Series(id="s1::ser", name="Show", url="http://x/ser", section=SECTION_SERIES),
+    ]
+    dlg = ChannelPickDialog(_PickManager(items))
+    # The content window itself, in list order: live then movies; a series
+    # has no stream of its own and is not offered.
+    rows = [dlg.results.item(r).text() for r in range(dlg.results.count())]
+    assert rows == ["— Live —", "News", "— Movies —", "Film"]
+    # Picking returns the real item; a header row returns nothing.
+    dlg.results.setCurrentRow(1)
+    assert dlg.selected() is items[0]
+    dlg.results.setCurrentRow(0)
+    assert dlg.selected() is None
+    # Typing searches the playlist instead of browsing.
+    dlg.search.setText("news")
+    rows = [dlg.results.item(r).text() for r in range(dlg.results.count())]
+    assert rows == ["Hit news"]
+    dlg.results.setCurrentRow(0)
+    assert dlg.selected().name == "Hit news"
+
+
+def test_picker_cap_points_to_search(qapp, monkeypatch):
+    from gui.multiview import ChannelPickDialog
+    from iptv.models import Channel, SECTION_LIVE
+    items = [Channel(id=f"s1::c{i}", name=f"Chan {i}", url=f"http://x/{i}.ts",
+                     section=SECTION_LIVE) for i in range(5)]
+    monkeypatch.setattr(ChannelPickDialog, "BROWSE_CAP", 2)
+    dlg = ChannelPickDialog(_PickManager(items))
+    rows = [dlg.results.item(r).text() for r in range(dlg.results.count())]
+    assert rows[-1] == "3 more — use search to narrow."
+
+
+class _FakeMenu:
+    """Records addAction labels; exec() is a no-op."""
+
+    instances = []
+
+    def __init__(self, *args, **kwargs):
+        self.labels = []
+        self.triggered = _FakeSignal()
+        _FakeMenu.instances.append(self)
+
+    def addAction(self, label):
+        self.labels.append(label)
+        return self
+
+    def addSeparator(self):
+        pass
+
+    def exec(self, *_args):
+        return None
+
+
+class _FakeSignal:
+    def connect(self, fn):
+        self.handler = fn
+
+
+def test_occupied_tile_menu_offers_reassignment(qapp, monkeypatch):
+    import gui.multiview as mv
+    from gui.multiview import GridTile
+    from config import DeeptorrentConfig
+    from iptv.models import Channel
+
+    _FakeMenu.instances = []
+    monkeypatch.setattr(mv, "QMenu", _FakeMenu)
+    tile = GridTile(DeeptorrentConfig())
+    tile._request_stream_cb = lambda t: None
+    tile._pick_file_cb = lambda t: None
+    tile._pick_files_cb = lambda: None
+    tile._pick_folder_cb = lambda: None
+
+    tile._show_menu()
+    empty = _FakeMenu.instances[-1].labels
+    assert "Assign IPTV channel…" in empty
+    assert "Assign local file…" in empty
+    assert "Fill empty tiles with files…" in empty
+    assert "Clear tile" not in empty
+
+    # An occupied tile: the content-window pick replaces what plays now —
+    # no clear-then-pick dance. The bulk fill (empty tiles only) goes.
+    tile._channel = Channel(id="s1::x", name="X", url="http://x/x.ts")
+    tile._show_menu()
+    occupied = _FakeMenu.instances[-1].labels
+    assert "Assign IPTV channel…" in occupied
+    assert "Assign local file…" in occupied
+    assert "Clear tile" in occupied
+    assert "Fill empty tiles with files…" not in occupied

@@ -121,6 +121,18 @@ def _get_with(answers):
      health.AUTH, "subscription"),
     (_Resp(200, b"<Error><Code>AccessDenied</Code></Error>" + b" " * 400, "application/xml"),
      health.BLOCKED, "web page"),
+    # The player trusts the BYTES and ignores the header — the checker must
+    # agree: a stream mislabeled with a web content type plays fine and must
+    # not read "blocked" (2026-12-30).
+    (_Resp(200, _ts(8), "text/html"), health.OK, "MPEG-TS"),
+    (_Resp(200, b"#EXTM3U\n#EXTINF:10,\n1.ts\n", "text/html"), health.OK, "HLS playlist"),
+    (_Resp(200, b"\x00\x00\x00\x18ftypisom" + b"\x00" * 400, "application/json"),
+     health.OK, "MP4"),
+    (_Resp(200, b"", "text/html"), health.EMPTY, "no data"),
+    # And the reverse: a page served with a stream's content type is still a
+    # page; JSON is judged by its bytes whatever the header says.
+    (_Resp(200, b"<html>hi</html>", "video/mp2t"), health.BLOCKED, "web page"),
+    (_Resp(200, b'{"error": "nope"}', "text/plain"), health.BLOCKED, "JSON"),
 ])
 def test_verdict_from_what_the_server_sent(resp, status, detail_part):
     get, calls = _get_with({"http://s.example/x": resp})
@@ -531,7 +543,7 @@ def test_the_whole_check_ends_at_its_deadline_between_redirects_too():
 
     def _get(url, headers=None, **kw):
         calls.append(url)
-        clock.now += 10.0                 # every hop takes ten seconds of the check's fifteen
+        clock.now += 13.0                 # every hop takes thirteen seconds of the check's twenty-five
         return answers[url]
     with mock.patch.object(health.requests, "get", side_effect=_get), \
          mock.patch.object(health, "time", SimpleNamespace(monotonic=lambda: clock.now)):
@@ -1095,10 +1107,13 @@ def test_manager_check_cap_sample_and_empty_run(tmp_path):
         with mock.patch.object(health, "check_item",
                                side_effect=lambda item, *a, **k: seen.append(item) or
                                health.Verdict(health.OK)):
-            assert mgr.check_streams_async("s", live_limit=5000, on_done=lambda _s: done.set())
-            assert done.wait(60)
-        assert len(seen) == mgr.STREAM_CHECK_MAX_ITEMS == 500
-        assert mgr.stream_health_summary("s")["checked"] == 500
+            # The cap is pinned at a small value to prove a run is truncated
+            # to it (the real value is 100,000 since 2026-12-30).
+            with mock.patch.object(mgr, "STREAM_CHECK_MAX_ITEMS", 12):
+                assert mgr.check_streams_async("s", live_limit=5000, on_done=lambda _s: done.set())
+                assert done.wait(60)
+            assert len(seen) == 12
+            assert mgr.stream_health_summary("s")["checked"] == 12
         # Limits of zero check nothing — and still report an empty run.
         done2 = threading.Event()
         answers = []
@@ -1110,6 +1125,24 @@ def test_manager_check_cap_sample_and_empty_run(tmp_path):
         # A switched-off source is not checked.
         src.enabled = False
         assert mgr.check_streams_async("s") is False
+    finally:
+        mgr.shutdown()
+
+
+def test_manager_check_runs_above_the_old_500_cap(tmp_path):
+    """2026-12-30: the page allows ~100,000 entries per run; a 600-entry run
+    must no longer be truncated at 500."""
+    mgr, src, pl = _manager_with(tmp_path, channels=600, movies=0)
+    seen = []
+    done = threading.Event()
+    try:
+        with mock.patch.object(health, "check_item",
+                               side_effect=lambda item, *a, **k: seen.append(item) or
+                               health.Verdict(health.OK)):
+            assert mgr.check_streams_async("s", live_limit=600, on_done=lambda _s: done.set())
+            assert done.wait(60)
+        assert len(seen) == 600
+        assert mgr.stream_health_summary("s")["checked"] == 600
     finally:
         mgr.shutdown()
 

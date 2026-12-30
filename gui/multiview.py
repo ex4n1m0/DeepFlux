@@ -33,8 +33,8 @@ from typing import Any, Dict, List, Optional
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QLineEdit, QListWidget, QMenu, QMessageBox, QPushButton,
-    QSizePolicy, QSlider, QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
+    QPushButton, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
 from config import DeeptorrentConfig
@@ -365,29 +365,37 @@ class GridTile(QWidget):
     def _show_menu(self) -> None:
         # Assign actions live on the grid — it owns the single-stream rule.
         menu = QMenu(self)
+        # An OCCUPIED tile can be re-assigned straight from the content
+        # window too (owner request 2026-12-30): the pick replaces whatever
+        # plays in the slot now — no clear-then-pick dance.
+        act_stream = menu.addAction(tr('Assign IPTV channel…'))
+        act_stream.triggered.connect(
+            lambda: self._request_stream_cb and self._request_stream_cb(self))
+        act_file = menu.addAction(tr('Assign local file…'))
+        act_file.triggered.connect(
+            lambda: self._pick_file_cb and self._pick_file_cb(self))
         if self._channel is None:
-            act_file = menu.addAction(tr('Assign local file…'))
-            act_file.triggered.connect(
-                lambda: self._pick_file_cb and self._pick_file_cb(self))
             act_bulk = menu.addAction(tr('Fill empty tiles with files…'))
             act_bulk.triggered.connect(
                 lambda: self._pick_files_cb and self._pick_files_cb())
-            act_folder = menu.addAction(tr('Play folder (auto-rotate)…'))
-            act_folder.triggered.connect(
-                lambda: self._pick_folder_cb and self._pick_folder_cb())
-            act_stream = menu.addAction(tr('Assign IPTV channel…'))
-            act_stream.triggered.connect(
-                lambda: self._request_stream_cb and self._request_stream_cb(self))
-        else:
-            menu.addAction(tr('Clear tile')).triggered.connect(self.clear)
+        menu.addSeparator()
+        menu.addAction(tr('Play folder (auto-rotate)…')).triggered.connect(
+            lambda: self._pick_folder_cb and self._pick_folder_cb())
+        if self._channel is not None:
             menu.addSeparator()
-            menu.addAction(tr('Play folder (auto-rotate)…')).triggered.connect(
-                lambda: self._pick_folder_cb and self._pick_folder_cb())
+            menu.addAction(tr('Clear tile')).triggered.connect(self.clear)
         menu.exec(self.mapToGlobal(self.rect().center()))
 
 
 class ChannelPickDialog(QDialog):
-    """Search the playlist and pick one channel (live or VOD, not series)."""
+    """Pick an IPTV entry for a tile — the Play tab's own content.
+
+    Opens showing the CONTENT WINDOW itself: the active source's listed
+    entries (hide patterns hold), live then movies, with the same order the
+    tab lists them. Typing searches the playlist; picking assigns. Series
+    have no stream of their own, so they are not offered."""
+
+    BROWSE_CAP = 500  # shown without typing — search reaches everything
 
     def __init__(self, manager: Any, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -396,7 +404,8 @@ class ChannelPickDialog(QDialog):
         self._manager = manager
         layout = QVBoxLayout(self)
         self.search = QLineEdit()
-        self.search.setPlaceholderText(tr('Search channels, movies…'))
+        self.search.setPlaceholderText(tr('Search the content window…'))
+        self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._run)
         layout.addWidget(self.search)
         self.results = QListWidget()
@@ -411,28 +420,63 @@ class ChannelPickDialog(QDialog):
         btns.addWidget(ok)
         btns.addWidget(cancel)
         layout.addLayout(btns)
-        self._items: List[Any] = []
         self._run("")
+
+    def _add(self, item: Any, name: str) -> None:
+        li = QListWidgetItem(_cut_name(name))
+        li.setData(Qt.UserRole, item)
+        self.results.addItem(li)
+
+    def _note(self, text: str) -> None:
+        note = QListWidgetItem(text)
+        note.setFlags(Qt.NoItemFlags)
+        self.results.addItem(note)
 
     def _run(self, text: str) -> None:
         text = (text or "").strip()
         self.results.clear()
-        self._items = []
-        if not text:
-            self.results.addItem(tr('Type to search…'))
+        if text:
+            found = self._manager.search(text)
+            shown = 0
+            for section in (SECTION_LIVE, SECTION_MOVIES):
+                for item in found.get(section, [])[:60]:
+                    self._add(item, getattr(item, "display_name", None) or item.name)
+                    shown += 1
+            if not shown:
+                self._note(tr('Nothing matches — try another word.'))
             return
-        found = self._manager.search(text)
-        for section in (SECTION_LIVE, SECTION_MOVIES):
-            for item in found.get(section, [])[:60]:
-                self._items.append(item)
-                self.results.addItem(_cut_name(
-                    getattr(item, "display_name", None) or item.name))
+        # No text: the content window itself — the active source's listed
+        # entries (live + movies), capped so browsing stays snappy. A
+        # minimal manager (tests) offers neither — the note says so.
+        source_id = None
+        get_pl = getattr(self._manager, "current_playlist", None)
+        if callable(get_pl):
+            pl = get_pl()
+            source_id = pl.source_id if pl is not None else None
+        list_items = getattr(self._manager, "listed_items", None)
+        if not callable(list_items):
+            self._note(tr('Nothing loaded yet — open the Play tab first.'))
+            return
+        items = [it for it in list_items(source_id)
+                 if getattr(it, "section", "") in (SECTION_LIVE, SECTION_MOVIES)]
+        if not items:
+            self._note(tr('Nothing loaded yet — open the Play tab first.'))
+            return
+        shown = items[:self.BROWSE_CAP]
+        current_section = ""
+        for item in shown:
+            section = getattr(item, "section", "") or ""
+            if section != current_section:
+                current_section = section
+                self._note("— " + (tr('Live') if section == SECTION_LIVE else tr('Movies')) + " —")
+            self._add(item, getattr(item, "display_name", None) or item.name)
+        if len(items) > len(shown):
+            self._note(tr('{n} more — use search to narrow.').format(
+                n=len(items) - len(shown)))
 
     def selected(self) -> Optional[Any]:
-        idx = self.results.currentRow()
-        if 0 <= idx < len(self._items):
-            return self._items[idx]
-        return None
+        li = self.results.currentItem()
+        return li.data(Qt.UserRole) if li is not None else None
 
 
 class MultiViewGrid(QWidget):

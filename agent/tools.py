@@ -944,6 +944,33 @@ class ToolRegistry:
                 ),
                 "handler": self._set_sequential_download,
             },
+            "set_super_seeding": {
+                "schema": self._tool_schema(
+                    name="set_super_seeding",
+                    description="Toggle super seeding mode for a completed torrent — the initial-"
+                    "seeder optimization that spreads distinct pieces across the swarm instead "
+                    "of repeating the same ones (use when you are the first/only seeder).",
+                    properties={
+                        "info_hash": {"type": "string", "description": "Torrent info hash (hex)."},
+                        "on": {"type": "boolean", "description": "Enable (default true).", "default": True},
+                    },
+                    required=["info_hash"],
+                ),
+                "handler": self._set_super_seeding,
+            },
+            "set_torrent_upload_limit": {
+                "schema": self._tool_schema(
+                    name="set_torrent_upload_limit",
+                    description="Set a per-torrent upload limit in KB/s (0 = unlimited). Applied "
+                    "immediately and kept across restarts.",
+                    properties={
+                        "info_hash": {"type": "string", "description": "Torrent info hash (hex)."},
+                        "upload_kb": {"type": "integer", "description": "Upload limit in KB/s (0 = unlimited).", "default": 0},
+                    },
+                    required=["info_hash"],
+                ),
+                "handler": self._set_torrent_upload_limit,
+            },
             "force_recheck": {
                 "schema": self._tool_schema(
                     name="force_recheck",
@@ -2719,6 +2746,16 @@ class ToolRegistry:
     def _set_sequential_download(self, info_hash: str, on: bool = True) -> Dict[str, Any]:
         ok = self.engine.set_sequential_download(info_hash, on)
         return {"success": ok, "info_hash": info_hash, "sequential": bool(on)}
+
+    def _set_super_seeding(self, info_hash: str, on: bool = True) -> Dict[str, Any]:
+        ok = self.engine.set_super_seeding(info_hash, on)
+        return {"success": ok, "info_hash": info_hash, "super_seeding": bool(on)}
+
+    def _set_torrent_upload_limit(self, info_hash: str, upload_kb: int = 0) -> Dict[str, Any]:
+        upload_kb = max(0, int(upload_kb or 0))
+        ok = self.engine.set_torrent_upload_limit(info_hash, upload_kb)
+        return {"success": ok, "info_hash": info_hash, "upload_kb": upload_kb,
+                "note": "0 means unlimited."}
 
     def _force_recheck(self, info_hash: str) -> Dict[str, Any]:
         ok = self.engine.force_recheck(info_hash)

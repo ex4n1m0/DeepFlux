@@ -35,7 +35,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import (Qt, QPoint, QTimer, QUrl, Signal, QObject, QSize,
                             QRect, QEvent)
-from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QFontMetrics,
+from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QFont, QFontMetrics,
                            QPainter, QPen, QPixmap, QIcon)
 # mightBeRichText lives in QtGui's flavour of the Qt namespace (QtCore's,
 # imported above, does not have it — measured 2026-12-13).
@@ -95,6 +95,7 @@ from iptv.models import (
     SECTION_SERIES,
     Channel,
     Series,
+    item_address,
 )
 from iptv.player import PlayerBackend, create_backend
 from gui.multiview import (
@@ -838,6 +839,15 @@ class PlayerWidget(QWidget):
             self.video_stack.addWidget(grid)
             self._multiview_grid = grid
         return self._multiview_grid
+
+    def _matrix_grid_showing(self) -> Optional[MultiViewGrid]:
+        """The multiview grid while it is the video stack's current page —
+        None otherwise. A hidden leftover grid must not take assignments
+        (they would land where nobody sees them)."""
+        grid = self._multiview_grid
+        if grid is not None and self.video_stack.currentWidget() is grid:
+            return grid
+        return None
 
     def _on_multiview_toggled(self, on: bool) -> None:
         _toggle_accent(self.mv_btn, on)
@@ -2769,6 +2779,7 @@ _NEUTRAL: Optional[QPixmap] = None
 _ROW_ROLE = Qt.UserRole + 1
 _EPG_ROLE = Qt.UserRole + 2  # per-tile "now playing" text (live channels)
 _TITLE2_ROLE = Qt.UserRole + 3  # dim second line: canonical/translated title
+_ADDRESS_ROLE = Qt.UserRole + 4  # dim line under the poster: folder or URL
 
 # Stream check verdicts (iptv.health) on the tiles and rows. These say the
 # entry itself does not work — "✗ Hide dead" leaves them out and a tile
@@ -2947,7 +2958,8 @@ class PosterDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
         icon_sz = option.decorationSize
         fm = QFontMetrics(option.font)
-        text_h = fm.height() * _TEXT_LINES + 4
+        lines = _TEXT_LINES + (1 if index.data(_ADDRESS_ROLE) else 0)
+        text_h = fm.height() * lines + 4
         return QSize(icon_sz.width(), icon_sz.height() + text_h)
 
     # -- painting -----------------------------------------------------------
@@ -2980,10 +2992,14 @@ class PosterDelegate(QStyledItemDelegate):
         # Title text (wrapped, clipped to the text area). Tiles with a second
         # line — live EPG "now playing" OR the canonical/translated title of a
         # matched VOD entry — get a fixed two-line layout instead: name on
-        # line 1, the second line dimmed — one line each, elided.
+        # line 1, the second line dimmed — one line each, elided. A tile with
+        # an address (all of them) adds a third dim line under the poster:
+        # the folder for a local file, the URL for a remote one (owner request
+        # 2026-12-30) — the middle line stays for EPG/title2 when there is one.
         text = index.data(Qt.DisplayRole) or ""
         epg = index.data(_EPG_ROLE) or ""
         title2 = index.data(_TITLE2_ROLE) or ""
+        addr = index.data(_ADDRESS_ROLE) or ""
         # Selected titles follow the app-wide text theme; unselected stays the
         # deliberate dim grey (painted secondary, like the EPG line below).
         # A tile whose stream the last check found dead is dimmer still and
@@ -2993,18 +3009,30 @@ class PosterDelegate(QStyledItemDelegate):
         painter.setPen(text_color() if selected
                        else QColor(128, 138, 150) if dead
                        else QColor(200, 211, 224))
-        if epg or title2:
+        if epg or title2 or addr:
             fm = QFontMetrics(option.font)
             line_h = fm.height()
             title_rect = QRect(text_rect.left(), text_rect.top(),
                                text_rect.width(), line_h)
-            epg_rect = QRect(text_rect.left(), text_rect.top() + line_h + 2,
+            mid_rect = QRect(text_rect.left(), title_rect.bottom() + 2,
                              text_rect.width(), line_h)
+            addr_rect = QRect(text_rect.left(), mid_rect.bottom() + 2,
+                              text_rect.width(), line_h)
             painter.drawText(title_rect, Qt.AlignHCenter | Qt.AlignTop,
                              fm.elidedText(text, Qt.ElideRight, text_rect.width()))
             painter.setPen(QColor(138, 154, 176))
-            painter.drawText(epg_rect, Qt.AlignHCenter | Qt.AlignTop,
-                             fm.elidedText(epg or title2, Qt.ElideRight, text_rect.width()))
+            if epg or title2:
+                painter.drawText(mid_rect, Qt.AlignHCenter | Qt.AlignTop,
+                                 fm.elidedText(epg or title2, Qt.ElideRight, text_rect.width()))
+            if addr:
+                # The address is the dimmest line: smaller than the name, and
+                # never louder than the secondary line above it.
+                f = QFont(option.font)
+                f.setPointSizeF(max(1.0, f.pointSizeF() * 0.85))
+                painter.setFont(f)
+                painter.setPen(QColor(112, 125, 145))
+                painter.drawText(addr_rect, Qt.AlignHCenter | Qt.AlignTop,
+                                 QFontMetrics(f).elidedText(addr, Qt.ElideRight, text_rect.width()))
         else:
             painter.drawText(text_rect,
                              Qt.AlignTop | Qt.AlignHCenter | Qt.TextWordWrap, text)
@@ -3145,6 +3173,7 @@ class ContentGrid(QListWidget):
     def __init__(self, manager: IPTVManager, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._manager = manager
+        self._matrix_provider: Any = None  # set by the tab — poster menu slots
         self.setViewMode(QListWidget.IconMode)
         # Tile size is recomputed from the viewport (dynamic 3–9 columns, 3
         # rows visible) — see _recompute_tile_size. Start from a sane default
@@ -3244,6 +3273,12 @@ class ContentGrid(QListWidget):
         hammering providers that can never match these titles anyway.
         """
         self._items = items
+        # Source lookup for the per-tile address line: resolved ONCE here,
+        # not once per row (a 74k-entry section must not scan the source
+        # list 74k times). A Mock manager (tests) has no real list.
+        sources = getattr(self._manager, "sources", None)
+        self._sources_by_id = ({s.id: s for s in sources}
+                               if isinstance(sources, (list, tuple)) else {})
         self._populate_timer.stop()
         self._decode_timer.stop()
         self._decode_queue.clear()
@@ -3282,6 +3317,9 @@ class ContentGrid(QListWidget):
             # 16k-entry section. Real icons are attached near the viewport.
             li.setIcon(neutral)
             li.setData(Qt.UserRole, it)
+            # The name elides to one line on tiles that show an address —
+            # the full name survives in the tooltip.
+            li.setToolTip(_paint_text(name))
             li.setData(_ROW_ROLE, row)  # QListWidget.row() is a linear scan
             self.addItem(li)
             self._tiles_by_item[id(it)] = li
@@ -3291,6 +3329,13 @@ class ContentGrid(QListWidget):
                   or getattr(it, "original_title", ""))
             if t2:
                 li.setData(_TITLE2_ROLE, _paint_text(t2))
+            # Where the entry comes from, under the poster (owner request
+            # 2026-12-30): the folder for a local file, the URL for a remote
+            # one — an Xtream login masked.
+            src = self._sources_by_id.get(self._manager.source_id_of(it))
+            addr = item_address(it, src)
+            if addr:
+                li.setData(_ADDRESS_ROLE, _paint_text(addr))
         self._populate_pos = end
         self.grid_progress.emit(end, self._populate_total)
         if end >= self._populate_total:
@@ -3837,11 +3882,16 @@ class ContentGrid(QListWidget):
         if it is not None:
             self.itemSelected.emit(it)
 
-    def contextMenuEvent(self, event) -> None:  # noqa: N802
-        li = self.itemAt(event.pos())
-        if li is None:
-            return
-        it = li.data(Qt.UserRole)
+    def set_matrix_provider(self, cb) -> None:
+        """``cb()`` -> the multiview grid currently SHOWING in the player,
+        or None. The poster context menu then offers its slots — right-click
+        a channel/movie and pick A1, B2… to assign it straight into that
+        matrix slot (owner request 2026-12-30)."""
+        self._matrix_provider = cb
+
+    def _menu_for_item(self, it) -> QMenu:
+        """The poster context menu. Built as a method (not inline in the
+        event) so tests can pin what a right-click offers."""
         menu = QMenu(self)
         act_play = menu.addAction(tr('Play'))
         act_fav = menu.addAction("Remove from Favorites" if getattr(it, "favorite", False) else "Add to Favorites")
@@ -3849,6 +3899,29 @@ class ContentGrid(QListWidget):
         if getattr(it, "section", "") in (SECTION_MOVIES, SECTION_SERIES):
             act_dl = menu.addAction(
                 "⬇ Download Series" if isinstance(it, Series) else "⬇ Download")
+        # Matrix slots: only for something with a stream of its own.
+        if getattr(it, "url", "") and not isinstance(it, Series):
+            matrix_menu = menu.addMenu(tr('Play in matrix slot'))
+            grid = self._matrix_provider() if self._matrix_provider else None
+            if grid is None:
+                hint = matrix_menu.addAction(tr('Turn on a matrix layout first (▦)'))
+                hint.setEnabled(False)
+            else:
+                for idx, tile in enumerate(grid.tiles):
+                    row, col = divmod(idx, grid.cols)
+                    act = matrix_menu.addAction(f"{chr(ord('A') + row)}{col + 1}")
+                    act.triggered.connect(
+                        lambda _checked=False, t=tile: grid.assign_stream(t, it))
+        return menu, act_play, act_fav, act_dl
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        li = self.itemAt(event.pos())
+        if li is None:
+            return
+        it = li.data(Qt.UserRole)
+        if it is None:
+            return
+        menu, act_play, act_fav, act_dl = self._menu_for_item(it)
         chosen = menu.exec(event.globalPos())
         if chosen == act_play:
             self.itemActivated.emit(it)
@@ -4549,6 +4622,16 @@ class DetailPanel(QScrollArea):
         self.meta_lbl.setWordWrap(True)
         self._layout.addWidget(self.meta_lbl)
 
+        # Where the entry comes from (owner request 2026-12-30): the folder
+        # for a local file, the URL for a remote one — Xtream logins masked.
+        # Selectable so the address can be copied.
+        self.address_lbl = _PlainLabel("")
+        self.address_lbl.setStyleSheet(scale_qss("color: #ffffff; font-size: 15px;"))
+        self.address_lbl.setWordWrap(True)
+        self.address_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        shrink_label(self.address_lbl)
+        self._layout.addWidget(self.address_lbl)
+
         self.backdrop = _PlainLabel("")
         self.backdrop.setMinimumHeight(220)
         # The wide layout bounds the label; this is its unbounded default.
@@ -4612,12 +4695,22 @@ class DetailPanel(QScrollArea):
         self._expected_artwork_url = ""
         self._dead_pictures: set = set()   # picture URLs that failed for the item on show
 
+    def _set_address(self, item: Any) -> None:
+        """The entry's own address — folder for a local file, URL for a
+        remote one (an Xtream login masked). Plain text: it is provider
+        text, whatever it holds."""
+        from iptv import alternates
+        source = alternates.source_of(self._manager, item)
+        self.address_lbl.setText(_paint_text(
+            tr('Address: {text}').format(text=item_address(item, source))))
+
     def show_item(self, item: Any) -> None:
         self._current = item
         self._dead_pictures = set()
         self._artwork_pm = None
         self._placeholder_pm = None
         self.show()  # panel starts hidden until something is actually selected
+        self._set_address(item)
         if isinstance(item, Channel):
             self._show_channel(item)
             return
@@ -5678,6 +5771,9 @@ class IPTVTab(QWidget):
         self._player._session_refresh_fn = self._refresh_source_for
         self._signals.source_refreshed.connect(self._on_source_refreshed)
         pl_layout.addWidget(self._player)
+        # Poster right-click → "Play in matrix slot ▸" (A1, B2…): the
+        # player's multiview grid, only while it is showing.
+        self._grid.set_matrix_provider(self._player._matrix_grid_showing)
         splitter.addWidget(player_col)
 
         # Detail/metadata panel — a separate zone that takes over the player's

@@ -144,6 +144,36 @@ def test_stream_helpers_need_metadata(engine):
         assert engine.set_stream_window(info_hash, 0, 1 << 20) is False
 
 
+def test_super_seeding_flag_roundtrip(engine):
+    magnet = (
+        "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062ec9b3ee0"
+        "&dn=Big+Buck+Bunny&tr=udp%3A%2F%2Ftracker.example.com%3A80"
+    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+        info_hash = engine.add_magnet(magnet, tmpdir, "Movies", paused=True)
+        assert engine.get_torrent_status(info_hash)["super_seeding"] is False
+        assert engine.set_super_seeding(info_hash, True) is True
+        assert engine.get_torrent_status(info_hash)["super_seeding"] is True
+        assert engine.set_super_seeding(info_hash, False) is True
+        assert engine.get_torrent_status(info_hash)["super_seeding"] is False
+
+
+def test_per_torrent_upload_limit_roundtrip(engine):
+    magnet = (
+        "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062ec9b3ee0"
+        "&dn=Big+Buck+Bunny&tr=udp%3A%2F%2Ftracker.example.com%3A80"
+    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+        info_hash = engine.add_magnet(magnet, tmpdir, "Movies", paused=True)
+        # Never set: libtorrent reports -1; the status dict normalizes to 0.
+        assert engine.get_torrent_status(info_hash)["upload_limit"] == 0
+        assert engine.set_torrent_upload_limit(info_hash, 50) is True
+        assert engine.get_torrent_status(info_hash)["upload_limit"] == 50 * 1024
+        # 0 = back to unlimited.
+        assert engine.set_torrent_upload_limit(info_hash, 0) is True
+        assert engine.get_torrent_status(info_hash)["upload_limit"] == 0
+
+
 def test_resume_data_roundtrip():
     magnet = (
         "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062ec9b3ee0"
@@ -152,11 +182,18 @@ def test_resume_data_roundtrip():
     with tempfile.TemporaryDirectory() as tmpdir:
         with TorrentEngine() as eng:
             info_hash = eng.add_magnet(magnet, tmpdir, "Movies")
+            # The seeding controls ride the resume data — set them before the
+            # export so the restart below proves they survive it.
+            eng.set_super_seeding(info_hash, True)
+            eng.set_torrent_upload_limit(info_hash, 250)
             blobs = eng.export_resume_data(timeout=5)
         assert info_hash in blobs
         with TorrentEngine() as eng2:
             restored = eng2.add_magnet(magnet, tmpdir, "Movies", resume=blobs[info_hash])
             assert restored == info_hash
+            status = eng2.get_torrent_status(info_hash)
+            assert status["super_seeding"] is True
+            assert status["upload_limit"] == 250 * 1024
             # Corrupt resume data falls back to a normal add.
             other = magnet.replace("dd8255", "dd8256")[:-1] + "a"
             assert eng2.add_magnet(other, tmpdir, "TV", resume=b"junk")

@@ -314,7 +314,12 @@ class IPTVManager:
         self._stream_health: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self._stream_health_loaded = False
         self._accounts: Dict[str, Dict[str, str]] = {}
-        self._health_pool = _BoundedExecutor(max_workers=3, idle_timeout=15.0)
+        # 8 workers (2026-12-30, was 3): the owner's lists run to ~100,000
+        # links and the page now allows checking up to that many — three
+        # workers would take weeks. Eight concurrent 64 KB probes are still
+        # modest traffic; a provider that caps connections answers 429/458,
+        # which the checker reports as "limit", not a verdict on the channel.
+        self._health_pool = _BoundedExecutor(max_workers=8, idle_timeout=15.0)
         self._health_cancel: Optional[threading.Event] = None
         self._agent_check_at = 0.0         # when the agent last started a check
 
@@ -2048,7 +2053,7 @@ class IPTVManager:
 
     # -- stream and source health (iptv.health) ------------------------------
     # One check never looks at more entries than this, whatever the limits say.
-    STREAM_CHECK_MAX_ITEMS = 500
+    STREAM_CHECK_MAX_ITEMS = 100_000
     AGENT_CHECK_COOLDOWN = 60.0    # s between two checks the AGENT asked for (they use the provider's quota)
 
     def _ensure_stream_health_loaded(self) -> None:

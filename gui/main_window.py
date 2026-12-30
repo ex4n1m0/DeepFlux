@@ -654,6 +654,20 @@ def _fmt_eta(eta: Optional[int]) -> str:
     return f"{s}s"
 
 
+def _split_torrent_buckets(torrents: List[Dict[str, Any]]):
+    """Split a torrent list into (ongoing, seeding) buckets.
+
+    State-based, like _clear_completed_torrents: "seeding" and "finished"
+    both mean complete (whether or not it is uploading right now). Splitting
+    on ``progress >= 1.0`` would let a torrent at 99.996% (rounded to 1.0
+    in the status dict) flicker onto the Seeding tab while its state still
+    reads "downloading"."""
+    downloading, seeding = [], []
+    for t in torrents:
+        (seeding if t.get("state") in ("seeding", "finished") else downloading).append(t)
+    return downloading, seeding
+
+
 # ---------------------------------------------------------------------------
 # Custom deepflux:// URL scheme — serves internal pages (start page, etc.)
 # without the about:blank / data: URL hacks. The scheme must be registered
@@ -1732,6 +1746,12 @@ class MainWindow(QMainWindow):
                 height: 0;
                 border: none;
             }
+            /* Torrent sub-tabs (Downloading/Seeding): a visible bar but no
+               nested frame — the tables already fill the pane. */
+            QTabWidget#torrent_tabs::pane {
+                border: none;
+                background-color: transparent;
+            }
             /* Browser tab bar is hidden — the hover strip replaces it. */
             QTabWidget#browser_tabs::tab-bar {
                 height: 0;
@@ -2236,22 +2256,28 @@ class MainWindow(QMainWindow):
         torrents_label = QLabel(tr('◈ Torrents'))
         torrents_label.setObjectName("section_label")
         torrents_tab_layout.addWidget(torrents_label)
-        self.torrent_table = QTableWidget()
-        self.torrent_table.setColumnCount(10)
-        self.torrent_table.setHorizontalHeaderLabels(
-            [tr('Name'), tr('State'), tr('Progress'), tr('Down'), tr('Up'), tr('ETA'), tr('Seeds'), tr('Peers'), tr('Size'), tr('Health')]
-        )
-        self.torrent_table.setAlternatingRowColors(True)
-        self.torrent_table.setSortingEnabled(True)
-        self.torrent_table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.torrent_table.setSelectionMode(QTableWidget.ExtendedSelection)
-        self.torrent_table.itemSelectionChanged.connect(self._on_torrent_selection_changed)
-        self.torrent_table.itemDoubleClicked.connect(self._on_torrent_double_clicked)
-        self.torrent_table.verticalHeader().setDefaultSectionSize(20)
-        # Name column auto-fits so torrent names are always fully visible and
-        # absorbs leftover width; every column stays user-draggable.
+        # Two sub-tabs (owner request 2026-12-30): the default "Downloading"
+        # tab carries only ongoing downloads; torrents that reached 100% and
+        # are seeding (or finished) live on their own "Seeding" tab,
+        # qBittorrent-style — the main list stays clean.
+        self.torrent_tabs = QTabWidget()
+        self.torrent_tabs.setObjectName("torrent_tabs")
+        self.torrent_table = self._build_torrent_table(
+            [tr('Name'), tr('State'), tr('Progress'), tr('Down'), tr('Up'), tr('ETA'), tr('Seeds'), tr('Peers'), tr('Size'), tr('Health')])
+        self.seeding_table = self._build_torrent_table(
+            [tr('Name'), tr('State'), tr('Up'), tr('Seeds'), tr('Peers'), tr('Size'), tr('Ratio'), tr('Uploaded'), tr('Seed Time')])
+        # Name columns auto-fit so torrent names are always fully visible and
+        # absorb leftover width; every column stays user-draggable.
         self._torrent_sizer = AutoColumnSizer(self.torrent_table, fill_column=0)
-        torrents_tab_layout.addWidget(self.torrent_table)
+        self._seeding_sizer = AutoColumnSizer(self.seeding_table, fill_column=0)
+        self.torrent_tabs.addTab(self.torrent_table, tr('Downloading'))
+        self.torrent_tabs.addTab(self.seeding_table, tr('Seeding'))
+        self.torrent_tabs.currentChanged.connect(self._on_torrent_subtab_changed)
+        torrents_tab_layout.addWidget(self.torrent_tabs)
+        # Per-tick bucket cache: _render_torrents splits the list every tick;
+        # only the visible sub-tab's table is painted (the other one renders
+        # when its tab is selected).
+        self._pending_buckets: Dict[QTableWidget, List[Dict[str, Any]]] = {}
 
         # --- Downloads panel (bottom-right of the Agent tab) ---
         downloads_panel = QWidget()
@@ -3067,9 +3093,6 @@ class MainWindow(QMainWindow):
             menubar.setCornerWidget(None, Qt.TopRightCorner)
             self._menubar_url_host.hide()
 
-        # Right-click context menu on the torrent table
-        self.torrent_table.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.torrent_table.customContextMenuRequested.connect(self._torrent_context_menu)
         self._stage("chrome", 96.0)
 
     def _start_refresh_timer(self) -> None:
@@ -5455,6 +5478,8 @@ class MainWindow(QMainWindow):
         "remove_download": ("🗑", "Removing download entry"),
         "set_torrent_rate_limits": ("🚦", "Setting torrent rate limits"),
         "set_sequential_download": ("⏩", "Toggling sequential download"),
+        "set_super_seeding": ("⚡", "Toggling super seeding"),
+        "set_torrent_upload_limit": ("🚦", "Setting torrent upload limit"),
         "force_recheck": ("🔍", "Re-checking torrent files"),
         "force_reannounce": ("📡", "Reannouncing to trackers"),
         "add_rss_feed": ("📡", "Adding RSS feed"),
@@ -5556,7 +5581,8 @@ class MainWindow(QMainWindow):
         if tool in ("add_torrent_file",):
             return f"file: {esc(args.get('path', ''))}"
         if tool in ("diagnose_swarm", "get_torrent_status", "get_swarm_stats",
-                     "pause_torrent", "resume_torrent", "remove_torrent"):
+                     "pause_torrent", "resume_torrent", "remove_torrent",
+                     "set_super_seeding", "set_torrent_upload_limit"):
             return f"hash: {esc(args.get('info_hash', '')[:12])}..."
         if tool == "add_tracker":
             return f"tracker: {esc(args.get('url', ''))}"
@@ -6759,7 +6785,10 @@ class MainWindow(QMainWindow):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_torrent_selection_changed(self) -> None:
-        selected = self.torrent_table.selectedItems()
+        table = self.sender()
+        if not isinstance(table, QTableWidget):
+            table = self._active_torrent_table()
+        selected = table.selectedItems()
         self._selected_hash = selected[0].data(Qt.UserRole) if selected else None
 
     VIDEO_EXTS = (".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm",
@@ -6768,8 +6797,48 @@ class MainWindow(QMainWindow):
     def _is_video_file(self, path: str) -> bool:
         return path.lower().endswith(self.VIDEO_EXTS)
 
+    def _build_torrent_table(self, headers: List[str]) -> QTableWidget:
+        """One torrent table with the shared look and behavior."""
+        table = QTableWidget()
+        table.setColumnCount(len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        table.setAlternatingRowColors(True)
+        table.setSortingEnabled(True)
+        table.setSelectionBehavior(QTableWidget.SelectRows)
+        table.setSelectionMode(QTableWidget.ExtendedSelection)
+        table.itemSelectionChanged.connect(self._on_torrent_selection_changed)
+        table.itemDoubleClicked.connect(self._on_torrent_double_clicked)
+        table.verticalHeader().setDefaultSectionSize(20)
+        table.setContextMenuPolicy(Qt.CustomContextMenu)
+        table.customContextMenuRequested.connect(
+            lambda pos, t=table: self._torrent_context_menu(pos, t))
+        return table
+
+    def _active_torrent_table(self) -> QTableWidget:
+        """The table on the currently selected torrent sub-tab."""
+        if getattr(self, "torrent_tabs", None) is not None:
+            widget = self.torrent_tabs.currentWidget()
+            if isinstance(widget, QTableWidget):
+                return widget
+        return self.torrent_table
+
+    def _on_torrent_subtab_changed(self, _index: int) -> None:
+        """Switching Downloading/Seeding: sync the selected hash to the newly
+        visible table and paint it from the latest bucket immediately."""
+        table = self._active_torrent_table()
+        selected = table.selectedItems()
+        self._selected_hash = selected[0].data(Qt.UserRole) if selected else None
+        # Never paint while the Download tab is hidden — the same flash guard
+        # as _render_torrents; the next refresh tick paints it anyway.
+        if self.main_tabs.currentWidget() is not self._torrents_tab:
+            return
+        self._render_pending_bucket()
+
     def _render_torrents(self, torrents: List[Dict[str, Any]]) -> None:
-        """Paint the torrent table (GUI thread, via _RefreshSignals)."""
+        """Paint the torrent tables (GUI thread, via _RefreshSignals)."""
+        downloading, seeding = _split_torrent_buckets(torrents)
+        self._pending_buckets = {self.torrent_table: downloading,
+                                 self.seeding_table: seeding}
         # Skip the table rebuild while the Download tab is hidden — it runs
         # every second and each setItem forces a repaint; against a window
         # containing a native QWebEngineView child that recomposition cost
@@ -6778,47 +6847,84 @@ class MainWindow(QMainWindow):
             self._update_status_bar(torrents)
             self._notify_completed_torrents(torrents)
             return
-        self.torrent_table.setSortingEnabled(False)  # don't re-sort mid-rebuild
-        self.torrent_table.setRowCount(len(torrents))
+        self._render_pending_bucket()
+
+    def _render_pending_bucket(self) -> None:
+        """Paint the visible sub-tab from the latest per-tick buckets."""
+        # No tick has landed yet: rendering now (or feeding the status bar
+        # and the completion-toast baseline an empty list) would race the
+        # first refresh — wait for it.
+        if not self._pending_buckets:
+            return
+        table = self._active_torrent_table()
+        self._render_torrent_bucket(
+            table, self._pending_buckets.get(table, []))
+        all_torrents = list(self._pending_buckets.get(self.torrent_table, []))
+        all_torrents += self._pending_buckets.get(self.seeding_table, [])
+        # Status bar + toasts always cover the FULL list, both buckets.
+        self._update_status_bar(all_torrents)
+        self._notify_completed_torrents(all_torrents)
+
+    def _render_torrent_bucket(self, table: QTableWidget,
+                               torrents: List[Dict[str, Any]]) -> None:
+        """Rebuild one torrent table from its bucket."""
+        is_seeding_table = table is self.seeding_table
+        table.setSortingEnabled(False)  # don't re-sort mid-rebuild
+        table.setRowCount(len(torrents))
         for i, t in enumerate(torrents):
-            health = "OK" if t.get("num_peers", 0) > 0 or t.get("progress", 0) > 0 else "stalled"
             paused = " (paused)" if t.get("paused") else ""
             # Completed video: show a play indicator (double-click plays it).
             playable = t.get("progress", 0) >= 1.0 and self._is_video_file(t.get("name", ""))
             play_mark = "▶ " if playable else ""
-            items = [
-                play_mark + t.get("name", "") + paused,
-                tr(_human_state(t.get("state", ""))),
-                f"{t.get('progress', 0) * 100:.1f}%",
-                format_rate(t.get("download_rate", 0)),
-                format_rate(t.get("upload_rate", 0)),
-                _fmt_eta(t.get("eta")),
-                str(t.get("num_seeds", 0)),
-                str(t.get("num_peers", 0)),
-                format_size(t.get("total_size", 0)),
-                health,
-            ]
+            name = play_mark + t.get("name", "") + paused
+            state = tr(_human_state(t.get("state", "")))
+            if is_seeding_table:
+                # Seeds: ratio / uploaded / seed time are the numbers that
+                # matter (qBittorrent's seeding columns).
+                items = [
+                    name, state,
+                    format_rate(t.get("upload_rate", 0)),
+                    str(t.get("num_seeds", 0)),
+                    str(t.get("num_peers", 0)),
+                    format_size(t.get("total_size", 0)),
+                    f"{t.get('ratio', 0):.2f}",
+                    format_size(t.get("all_time_upload", 0)),
+                    _fmt_eta(t.get("seeding_time", 0)),
+                ]
+            else:
+                health = "OK" if t.get("num_peers", 0) > 0 or t.get("progress", 0) > 0 else "stalled"
+                items = [
+                    name, state,
+                    f"{t.get('progress', 0) * 100:.1f}%",
+                    format_rate(t.get("download_rate", 0)),
+                    format_rate(t.get("upload_rate", 0)),
+                    _fmt_eta(t.get("eta")),
+                    str(t.get("num_seeds", 0)),
+                    str(t.get("num_peers", 0)),
+                    format_size(t.get("total_size", 0)),
+                    health,
+                ]
             for j, val in enumerate(items):
-                self.torrent_table.setItem(i, j, QTableWidgetItem(val))
-            name_item = self.torrent_table.item(i, 0)
+                table.setItem(i, j, QTableWidgetItem(val))
+            name_item = table.item(i, 0)
             name_item.setToolTip(items[0])  # full name survives manual narrowing
             name_item.setData(Qt.UserRole, t.get("info_hash"))
-        self.torrent_table.setSortingEnabled(True)
-        # Re-fit columns when the torrent set changes (names never change
-        # afterwards; per-second value columns would jitter if fitted each
-        # tick).
+        table.setSortingEnabled(True)
+        # Re-fit columns when the bucket's torrent set changes (names never
+        # change afterwards; per-second value columns would jitter if fitted
+        # each tick).
         hashes = {t.get("info_hash") for t in torrents}
-        if hashes != getattr(self, "_torrent_autofit_hashes", None):
-            self._torrent_autofit_hashes = hashes
-            self._torrent_sizer.auto_fit()
+        attr = "_seeding_autofit_hashes" if is_seeding_table else "_torrent_autofit_hashes"
+        if hashes != getattr(self, attr, None):
+            setattr(self, attr, hashes)
+            (self._seeding_sizer if is_seeding_table else self._torrent_sizer).auto_fit()
         # If the selected torrent disappeared (removed/completed-and-cleared),
         # drop the stale selection — itemSelectionChanged doesn't always
-        # fire when the rebuild wipes the selection.
+        # fire when the rebuild wipes the selection. Only this table's bucket
+        # is checked: the hidden table keeps its own selection.
         if self._selected_hash and not any(
                 t.get("info_hash") == self._selected_hash for t in torrents):
             self._selected_hash = None
-        self._update_status_bar(torrents)
-        self._notify_completed_torrents(torrents)
 
     def _notify_completed_torrents(self, torrents: List[Dict[str, Any]]) -> None:
         """Toast when a torrent reaches 100% (baseline on first paint so
@@ -6889,7 +6995,7 @@ class MainWindow(QMainWindow):
     def _get_selected_info_hashes(self) -> List[str]:
         """All selected torrent info-hashes (multi-select aware)."""
         seen = []
-        for item in self.torrent_table.selectedItems():
+        for item in self._active_torrent_table().selectedItems():
             if item.column() != 0:
                 continue
             h = item.data(Qt.UserRole)
@@ -6969,11 +7075,22 @@ class MainWindow(QMainWindow):
         self._append_agent(f"**Cleared {removed} completed torrent(s).**\n\nFiles kept on disk:\n" + "\n".join(f"- {n}" for n in names))
         self._refresh()
 
-    def _torrent_context_menu(self, position) -> None:
-        """Right-click context menu on the torrent table."""
+    def _torrent_row_by_hash(self, info_hash: str) -> Optional[Dict[str, Any]]:
+        """The last-rendered row dict for a torrent (either bucket), or None."""
+        for bucket in getattr(self, "_pending_buckets", {}).values():
+            for t in bucket:
+                if t.get("info_hash") == info_hash:
+                    return t
+        return None
+
+    def _torrent_context_menu(self, position, table: Optional[QTableWidget] = None) -> None:
+        """Right-click context menu on a torrent table."""
+        table = table or self._active_torrent_table()
         info_hash = self._get_selected_info_hash()
         if not info_hash:
             return
+        row = self._torrent_row_by_hash(info_hash)
+        completed = bool(row and row.get("progress", 0) >= 1.0)
         menu = QMenu(self)
         menu.setStyleSheet(scale_qss("QMenu { background-color: #0b1120; color: #ffffff; border: 1px solid #1a2a4a; border-radius: 6px; padding: 4px; } QMenu::item { padding: 3px 20px; border-radius: 4px; } QMenu::item:selected { background-color: #1a2a4a; color: #ffffff; }"))
 
@@ -6983,12 +7100,38 @@ class MainWindow(QMainWindow):
         act_pause = menu.addAction(tr('Pause'))
         act_resume = menu.addAction(tr('Resume'))
         menu.addSeparator()
+        # Seeding controls (qBittorrent-style): super seeding only makes
+        # sense once the torrent is complete (you are the initial seeder).
+        act_super_seed = None
+        if completed:
+            act_super_seed = menu.addAction(tr('Super seeding mode'))
+            act_super_seed.setCheckable(True)
+            act_super_seed.setChecked(bool(row.get("super_seeding")))
+            act_super_seed.setToolTip(tr(
+                'Spread pieces more efficiently while seeding a new torrent '
+                '(use when you are the initial seeder)'))
+        upload_menu = menu.addMenu(tr('Upload limit'))
+        current_kb = int(row.get("upload_limit", 0) // 1024) if row else 0
+        for kb, label in ((0, tr('Unlimited')), (10, "10 KB/s"), (50, "50 KB/s"),
+                          (100, "100 KB/s"), (250, "250 KB/s"), (500, "500 KB/s")):
+            act_limit = upload_menu.addAction(label)
+            act_limit.setCheckable(True)
+            act_limit.setChecked(current_kb == kb)
+            act_limit.triggered.connect(
+                lambda _checked=False, k=kb: self._set_upload_limit_selected(k))
+        upload_menu.addSeparator()
+        act_custom = upload_menu.addAction(tr('Custom…'))
+        act_custom.triggered.connect(
+            lambda: self._set_upload_limit_selected(None))
+        menu.addSeparator()
         act_open_folder = menu.addAction(tr('Open Folder'))
         act_open_file = menu.addAction(tr('Open File'))
         act_play = menu.addAction(tr('Play in Player'))
-        act_stream = menu.addAction(tr('Stream while downloading'))
+        # Streaming only makes sense while there is still something to
+        # download — completed torrents just play.
+        act_stream = menu.addAction(tr('Stream while downloading')) if not completed else None
 
-        action = menu.exec(self.torrent_table.mapToGlobal(position))
+        action = menu.exec(table.mapToGlobal(position))
         selected_hashes = self._get_selected_info_hashes() or [info_hash]
         if action == act_remove:
             self._remove_selected_torrent()
@@ -7016,6 +7159,8 @@ class MainWindow(QMainWindow):
             if resumed:
                 self._append_event(f"▶ Resumed {resumed} torrent(s)")
             self._refresh()
+        elif act_super_seed is not None and action == act_super_seed:
+            self._set_super_seeding_selected()
         elif action == act_open_folder:
             self._open_torrent_folder(info_hash)
         elif action == act_open_file:
@@ -7026,8 +7171,53 @@ class MainWindow(QMainWindow):
                 self.play_file_in_player(target)
             else:
                 QMessageBox.warning(self, tr('Play'), tr('File not found on disk. The torrent may not be fully downloaded.'))
-        elif action == act_stream:
+        elif act_stream is not None and action == act_stream:
             self._stream_torrent(info_hash)
+
+    def _set_super_seeding_selected(self) -> None:
+        """Toggle super seeding to the opposite of the clicked torrent's state
+        for every selected (completed) torrent."""
+        rows = []
+        for h in self._get_selected_info_hashes():
+            row = self._torrent_row_by_hash(h)
+            if row is not None:
+                rows.append((h, row))
+        if not rows:
+            return
+        # Target = the opposite of the first (clicked) torrent's current
+        # state; every selected torrent follows it, qBittorrent-style.
+        target = not bool(rows[0][1].get("super_seeding"))
+        for h, _row in rows:
+            try:
+                self.engine.set_super_seeding(h, target)
+            except Exception as exc:
+                self._append_error(f"Error toggling super seeding: {exc}")
+        self._append_event(
+            f"{'⚡' if target else '◌'} Super seeding {'on' if target else 'off'} "
+            f"for {len(rows)} torrent(s)")
+        self._refresh()
+
+    def _set_upload_limit_selected(self, kb: Optional[int]) -> None:
+        """Apply a per-torrent upload limit (KB/s) to the selection; None = ask."""
+        if kb is None:
+            # Default the dialog to the first selected torrent's current
+            # limit so tweaking an existing cap is easy.
+            current = 0
+            hashes = self._get_selected_info_hashes()
+            if hashes:
+                row = self._torrent_row_by_hash(hashes[0])
+                current = int(row.get("upload_limit", 0) // 1024) if row else 0
+            kb, ok = QInputDialog.getInt(
+                self, tr('Upload limit'),
+                tr('Upload limit in KB/s (0 = unlimited):'), current, 0, 10_000_000)
+            if not ok:
+                return
+        for h in self._get_selected_info_hashes():
+            try:
+                self.engine.set_torrent_upload_limit(h, kb)
+            except Exception as exc:
+                self._append_error(f"Error setting upload limit: {exc}")
+        self._refresh()
 
     def _delete_selected_torrent_with_files(self) -> None:
         """Remove the selected torrent AND delete the downloaded files."""
@@ -8126,7 +8316,11 @@ class MainWindow(QMainWindow):
         viewer.exec()
 
     def _check_incomplete_torrents(self) -> None:
-        """On startup, offer to restore torrents from the previous session."""
+        """On startup, restore the torrents of the previous session.
+
+        Always — no question (owner decision 2026-12-30: the app used to ask
+        "would you like to restore them?" on every start, and the answer was
+        always yes)."""
         entries = self._state_manager.load_state()
         if not entries:
             return
@@ -8141,31 +8335,7 @@ class MainWindow(QMainWindow):
         if not to_restore:
             self._state_manager.clear_state()
             return
-
-        lines = []
-        for t in incomplete:
-            name = t.get("name", t.get("info_hash", "")[:12])
-            progress = t.get("progress", 0) * 100
-            lines.append(f"  • {name} — {progress:.1f}%")
-
-        msg = f"You have {len(incomplete)} incomplete download(s) from your last session:\n\n" if incomplete else ""
-        msg += "\n".join(lines[:10])
-        if len(incomplete) > 10:
-            msg += f"\n  ...and {len(incomplete) - 10} more."
-        if completed:
-            msg += f"\n\nPlus {len(completed)} completed torrent(s) (restored paused, kept in the list)."
-        msg += "\n\nWould you like to restore them?"
-
-        reply = QMessageBox.question(
-            self, tr('Resume Downloads'), msg,
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
-        )
-
-        if reply == QMessageBox.Yes:
-            self._restore_torrents(to_restore)
-        else:
-            # Clear the state so it doesn't ask again.
-            self._state_manager.clear_state()
+        self._restore_torrents(to_restore)
 
     def _restore_torrents(self, entries: List[Dict[str, Any]]) -> None:
         """Re-add torrents from saved state, using fast-resume data when present."""

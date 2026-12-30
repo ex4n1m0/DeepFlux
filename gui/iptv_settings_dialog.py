@@ -978,6 +978,9 @@ class IPTVStreamCheckDialog(_SettingsPage):
     GUI thread."""
 
     wants_manager = True
+    # A run this big lists problems only: a 100,000-row table of OK entries
+    # would freeze the page — and hide what the run is FOR.
+    LIST_PROBLEMS_ONLY_OVER = 1000
     health_changed = Signal()      # verdicts changed — tiles and rows repaint
     _result = Signal(object)       # worker -> GUI: (item, Verdict)
     _done = Signal(object)         # worker -> GUI: summary dict
@@ -992,6 +995,8 @@ class IPTVStreamCheckDialog(_SettingsPage):
         self._counts: dict = {}
         self._total = 0
         self._row_problem: list = []     # per results row: is the verdict a problem?
+        self._list_problems_only = False  # huge run: OK rows never enter the table
+        self._unlisted_ok = 0
 
         box = QGroupBox(tr('Stream Check'))
         bl = QVBoxLayout(box)
@@ -1005,14 +1010,14 @@ class IPTVStreamCheckDialog(_SettingsPage):
         form.addRow("", self.account_lbl)
         row1 = QHBoxLayout()
         self.live_n = QSpinBox()
-        self.live_n.setRange(0, 500)
-        self.live_n.setValue(100)
+        self.live_n.setRange(0, 100000)
+        self.live_n.setValue(500)
         self.live_n.setSuffix(" " + tr('entries'))
         row1.addWidget(_make_hint(tr('Live channels to check:')))
         row1.addWidget(self.live_n)
         self.vod_n = QSpinBox()
-        self.vod_n.setRange(0, 500)
-        self.vod_n.setValue(20)
+        self.vod_n.setRange(0, 100000)
+        self.vod_n.setValue(100)
         self.vod_n.setSuffix(" " + tr('entries'))
         row1.addWidget(_make_hint(tr('Movies to check:')))
         row1.addWidget(self.vod_n)
@@ -1116,6 +1121,10 @@ class IPTVStreamCheckDialog(_SettingsPage):
         self._row_problem = []
         self._counts = {}
         self._total = 0
+        self._list_problems_only = (
+            not only_problems
+            and self.live_n.value() + self.vod_n.value() > self.LIST_PROBLEMS_ONLY_OVER)
+        self._unlisted_ok = 0
         started = self._manager.check_streams_async(
             sid, live_limit=self.live_n.value(), vod_limit=self.vod_n.value(),
             deep=self.deep.isChecked(), only_problems=only_problems,
@@ -1152,6 +1161,12 @@ class IPTVStreamCheckDialog(_SettingsPage):
         self._touched = True
         self._counts[verdict.status] = self._counts.get(verdict.status, 0) + 1
         checked = sum(self._counts.values())
+        # Huge run: the counts stay complete, but OK rows never enter the
+        # table — it would hold a hundred thousand of them.
+        if self._list_problems_only and not verdict.is_problem:
+            self._unlisted_ok += 1
+            self._say_counts(checked)
+            return
         r = self.table.rowCount()
         self.table.insertRow(r)
         self._row_problem.append(verdict.is_problem)
@@ -1188,6 +1203,9 @@ class IPTVStreamCheckDialog(_SettingsPage):
         if summary.get("unchecked"):
             self.status_lbl.setText(self.status_lbl.text() + " — " + tr(
                 '{n} not checked (cancelled)').format(n=summary["unchecked"]))
+        if self._unlisted_ok:
+            self.status_lbl.setText(self.status_lbl.text() + " — " + tr(
+                '{n} OK not listed (only problems are listed)').format(n=self._unlisted_ok))
         self.health_changed.emit()
 
     def _forget(self) -> None:
@@ -1197,6 +1215,8 @@ class IPTVStreamCheckDialog(_SettingsPage):
         self.table.setRowCount(0)
         self._row_problem = []
         self._counts = {}
+        self._list_problems_only = False
+        self._unlisted_ok = 0
         self.progress.setValue(0)
         self.status_lbl.setText(tr('Results forgotten.'))
         self._touched = True

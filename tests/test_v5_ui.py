@@ -345,3 +345,339 @@ def test_export_lineup_warns_first_and_writes_only_what_was_agreed(qapp, tmp_pat
     finally:
         loaded.shutdown()
         empty.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# Torrent sub-tabs (2026-12-30): completed torrents that are seeding live on
+# their own "Seeding" sub-tab; the default "Downloading" tab only carries
+# ongoing downloads. These tests bind the render methods onto a bare host —
+# the same pattern as the rest of this file (no real MainWindow).
+# ---------------------------------------------------------------------------
+
+def test_torrent_buckets_split_seeds_from_ongoing():
+    from gui.main_window import _split_torrent_buckets
+    torrents = [
+        {"info_hash": "a", "state": "seeding", "progress": 1.0},
+        {"info_hash": "b", "state": "finished", "progress": 1.0},
+        {"info_hash": "c", "state": "downloading", "progress": 0.42},
+        {"info_hash": "d", "state": "downloading_metadata", "progress": 0.0},
+        {"info_hash": "e", "state": "downloading", "progress": 0.999},
+    ]
+    downloading, seeding = _split_torrent_buckets(torrents)
+    assert [t["info_hash"] for t in seeding] == ["a", "b"]
+    assert [t["info_hash"] for t in downloading] == ["c", "d", "e"]
+
+
+def _torrent_host(qapp):
+    import types
+    from unittest.mock import MagicMock
+    from PySide6.QtWidgets import QTableWidget
+
+    host = QWidget()
+    host.main_tabs = MagicMock()
+    host._torrents_tab = host                    # guard: Download tab "visible"
+    host.main_tabs.currentWidget.return_value = host
+    host.torrent_table = QTableWidget()
+    host.torrent_table.setColumnCount(10)
+    host.seeding_table = QTableWidget()
+    host.seeding_table.setColumnCount(9)
+    host.torrent_tabs = MagicMock()
+    host.torrent_tabs.currentWidget.return_value = host.torrent_table
+    host._pending_buckets = {}
+    host._torrent_sizer = MagicMock()
+    host._seeding_sizer = MagicMock()
+    host._selected_hash = None
+    host._update_status_bar = MagicMock()
+    host._notify_completed_torrents = MagicMock()
+    host.VIDEO_EXTS = MainWindow.VIDEO_EXTS  # class attr lives on MainWindow
+    for name in ("_render_torrents", "_render_pending_bucket",
+                 "_render_torrent_bucket", "_on_torrent_subtab_changed",
+                 "_active_torrent_table", "_is_video_file",
+                 "_get_selected_info_hashes", "_get_selected_info_hash",
+                 "_torrent_row_by_hash", "_torrent_context_menu",
+                 "_set_super_seeding_selected", "_set_upload_limit_selected"):
+        setattr(host, name, types.MethodType(getattr(MainWindow, name), host))
+    return host
+
+
+def _torrent_row(info_hash, name, progress, **extra):
+    row = {
+        "info_hash": info_hash, "name": name, "state": "downloading",
+        "progress": progress, "download_rate": 0, "upload_rate": 0,
+        "num_seeds": 0, "num_peers": 0, "total_size": 0, "eta": None,
+        "ratio": 0.0, "all_time_upload": 0, "seeding_time": 0,
+        "paused": False, "super_seeding": False, "upload_limit": 0,
+    }
+    row.update(extra)
+    return row
+
+
+def test_render_torrents_routes_buckets_and_subtab_switch(qapp):
+    host = _torrent_host(qapp)
+    seed = _torrent_row("s1", "Completed Movie", 1.0, state="seeding",
+                        ratio=1.5, all_time_upload=3 * 1024 ** 2, seeding_time=3661)
+    ongoing = _torrent_row("d1", "Ongoing Movie", 0.5)
+    host._render_torrents([seed, ongoing])
+
+    # Default sub-tab: only the ongoing download is painted.
+    assert host.torrent_table.rowCount() == 1
+    assert host.torrent_table.item(0, 0).text() == "Ongoing Movie"
+    assert host.torrent_table.item(0, 1).text() == "downloading"
+    # The hidden seeding table renders lazily — nothing painted yet.
+    assert host.seeding_table.rowCount() == 0
+    # Status bar + toasts saw the FULL list.
+    status_args = host._update_status_bar.call_args[0][0]
+    assert {t["info_hash"] for t in status_args} == {"s1", "d1"}
+
+    # Switch to the Seeding sub-tab: it paints immediately from the bucket.
+    host.torrent_tabs.currentWidget.return_value = host.seeding_table
+    host._on_torrent_subtab_changed(1)
+    assert host.seeding_table.rowCount() == 1
+    assert host.seeding_table.item(0, 0).text() == "Completed Movie"
+    assert host.seeding_table.item(0, 1).text() == "seeding"
+    assert host.seeding_table.item(0, 6).text() == "1.50"     # ratio
+    assert host.seeding_table.item(0, 7).text() == "3.0 MB"   # uploaded
+    assert host.seeding_table.item(0, 8).text() == "1h 01m"   # seed time
+
+
+def test_render_torrents_stays_quiet_while_download_tab_hidden(qapp):
+    host = _torrent_host(qapp)
+    # The Download tab is not the current widget → no table painting at all.
+    other = QWidget()
+    host.main_tabs.currentWidget.return_value = other
+    host._render_torrents([_torrent_row("d1", "Ongoing Movie", 0.5)])
+    assert host.torrent_table.rowCount() == 0
+    assert host.seeding_table.rowCount() == 0
+    host._update_status_bar.assert_called_once()
+    host._notify_completed_torrents.assert_called_once()
+
+
+def test_torrent_buckets_route_on_state_not_rounded_progress():
+    from gui.main_window import _split_torrent_buckets
+    torrents = [
+        # 99.996% rounds to 1.0 in the status dict, but the state still says
+        # "downloading" — it must NOT flicker onto the Seeding tab.
+        {"info_hash": "f", "state": "downloading", "progress": 1.0},
+        {"info_hash": "g", "state": "seeding", "progress": 1.0},
+    ]
+    downloading, seeding = _split_torrent_buckets(torrents)
+    assert [t["info_hash"] for t in downloading] == ["f"]
+    assert [t["info_hash"] for t in seeding] == ["g"]
+
+
+def test_selection_resolves_from_active_subtab_table(qapp):
+    from PySide6.QtWidgets import QTableWidgetItem
+    from PySide6.QtCore import Qt
+    host = _torrent_host(qapp)
+    host.torrent_table.setRowCount(1)
+    host.torrent_table.setItem(0, 0, QTableWidgetItem("A"))
+    host.torrent_table.item(0, 0).setData(Qt.UserRole, "hash-downloading")
+    host.torrent_table.selectRow(0)
+    host.seeding_table.setRowCount(1)
+    host.seeding_table.setItem(0, 0, QTableWidgetItem("B"))
+    host.seeding_table.item(0, 0).setData(Qt.UserRole, "hash-seeding")
+    host.seeding_table.selectRow(0)
+    # Both tables hold a selection; only the ACTIVE sub-tab's one counts.
+    host.torrent_tabs.currentWidget.return_value = host.seeding_table
+    assert host._get_selected_info_hashes() == ["hash-seeding"]
+    host.torrent_tabs.currentWidget.return_value = host.torrent_table
+    assert host._get_selected_info_hashes() == ["hash-downloading"]
+
+
+class _FakeSignal:
+    def connect(self, fn):
+        self.handler = fn
+
+
+class _FakeAction:
+    def __init__(self, label):
+        self.label = label
+        self.checkable = False
+        self.checked = None
+        self.tooltip = None
+        self.triggered = _FakeSignal()
+
+    def setCheckable(self, value):
+        self.checkable = value
+
+    def setChecked(self, value):
+        self.checked = value
+
+    def setToolTip(self, value):
+        self.tooltip = value
+
+
+class _FakeMenu:
+    instances = []
+
+    def __init__(self, *args, **kwargs):
+        self.actions = []
+        self.submenus = []
+        _FakeMenu.instances.append(self)
+
+    def addAction(self, label):
+        act = _FakeAction(label)
+        self.actions.append(act)
+        return act
+
+    def addMenu(self, label):
+        sub = _FakeMenu()
+        sub.label = label
+        self.submenus.append(sub)
+        return sub
+
+    def addSeparator(self):
+        self.actions.append(None)
+
+    def setStyleSheet(self, _style):
+        pass
+
+    def exec(self, *_args):
+        return None
+
+
+def test_context_menu_gates_super_seeding_and_limits(qapp, monkeypatch):
+    import gui.main_window as mw
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtWidgets import QTableWidgetItem
+
+    _FakeMenu.instances = []
+    monkeypatch.setattr(mw, "QMenu", _FakeMenu)
+    host = _torrent_host(qapp)
+    seed = _torrent_row("s1", "Completed Movie", 1.0, state="seeding",
+                        super_seeding=True, upload_limit=100 * 1024)
+    ongoing = _torrent_row("d1", "Ongoing Movie", 0.5)
+    host._pending_buckets = {host.torrent_table: [ongoing],
+                             host.seeding_table: [seed]}
+
+    # Completed torrent, seeding sub-tab active with its row selected: the
+    # super-seeding action shows (checked, from the row), the upload-limit
+    # submenu check-mark matches the current 100 KB/s, and streaming is gone.
+    host.torrent_tabs.currentWidget.return_value = host.seeding_table
+    host.seeding_table.setRowCount(1)
+    host.seeding_table.setItem(0, 0, QTableWidgetItem("Completed Movie"))
+    host.seeding_table.item(0, 0).setData(Qt.UserRole, "s1")
+    host.seeding_table.selectRow(0)
+    host._torrent_context_menu(QPoint(0, 0), host.seeding_table)
+    menu = _FakeMenu.instances[0]  # the root menu, not its submenus
+    labels = [a.label for a in menu.actions if a is not None]
+    assert "Super seeding mode" in labels
+    super_act = next(a for a in menu.actions
+                     if a is not None and a.label == "Super seeding mode")
+    assert super_act.checkable and super_act.checked is True
+    upload_menu = next(s for s in menu.submenus if s.label == "Upload limit")
+    checked = [a.label for a in upload_menu.actions if a is not None and a.checked]
+    assert checked == ["100 KB/s"]
+    assert "Stream while downloading" not in labels
+
+    # Ongoing torrent: no super-seeding entry, streaming stays offered.
+    _FakeMenu.instances = []
+    host.torrent_tabs.currentWidget.return_value = host.torrent_table
+    host.torrent_table.setRowCount(1)
+    host.torrent_table.setItem(0, 0, QTableWidgetItem("Ongoing Movie"))
+    host.torrent_table.item(0, 0).setData(Qt.UserRole, "d1")
+    host.torrent_table.selectRow(0)
+    host._torrent_context_menu(QPoint(0, 0), host.torrent_table)
+    menu = _FakeMenu.instances[0]
+    labels = [a.label for a in menu.actions if a is not None]
+    assert "Super seeding mode" not in labels
+    assert "Stream while downloading" in labels
+
+
+def test_super_seeding_handler_toggles_selected(qapp):
+    from unittest.mock import MagicMock
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QTableWidgetItem
+    host = _torrent_host(qapp)
+    host.engine = MagicMock()
+    host._append_error = MagicMock()
+    host._append_event = MagicMock()
+    host._refresh = MagicMock()
+    seed = _torrent_row("s1", "Completed Movie", 1.0, state="seeding",
+                        super_seeding=False)
+    host._pending_buckets = {host.torrent_table: [], host.seeding_table: [seed]}
+    host.torrent_tabs.currentWidget.return_value = host.seeding_table
+    host.seeding_table.setRowCount(1)
+    host.seeding_table.setItem(0, 0, QTableWidgetItem("Completed Movie"))
+    host.seeding_table.item(0, 0).setData(Qt.UserRole, "s1")
+    host.seeding_table.selectRow(0)
+    host._set_super_seeding_selected()
+    host.engine.set_super_seeding.assert_called_once_with("s1", True)
+    host._append_event.assert_called_once()
+    host._refresh.assert_called_once()
+
+
+def test_upload_limit_handler_preset_and_custom_dialog(qapp, monkeypatch):
+    import gui.main_window as mw
+    from unittest.mock import MagicMock
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QTableWidgetItem
+    host = _torrent_host(qapp)
+    host.engine = MagicMock()
+    host._append_error = MagicMock()
+    host._refresh = MagicMock()
+    seed = _torrent_row("s1", "Completed Movie", 1.0, state="seeding",
+                        upload_limit=250 * 1024)
+    host._pending_buckets = {host.torrent_table: [], host.seeding_table: [seed]}
+    host.torrent_tabs.currentWidget.return_value = host.seeding_table
+    host.seeding_table.setRowCount(1)
+    host.seeding_table.setItem(0, 0, QTableWidgetItem("Completed Movie"))
+    host.seeding_table.item(0, 0).setData(Qt.UserRole, "s1")
+    host.seeding_table.selectRow(0)
+
+    host._set_upload_limit_selected(500)
+    host.engine.set_torrent_upload_limit.assert_called_once_with("s1", 500)
+
+    # Custom…: the dialog defaults to the current limit; cancel writes nothing.
+    class _CancelledDialog:
+        @staticmethod
+        def getInt(*args, **kwargs):
+            assert args[3] == 250  # the dialog opens at the current 250 KB/s
+            return 0, False
+
+    monkeypatch.setattr(mw, "QInputDialog", _CancelledDialog)
+    host._set_upload_limit_selected(None)
+    assert host.engine.set_torrent_upload_limit.call_count == 1
+
+    # Accepted value is applied.
+    class _AcceptedDialog:
+        @staticmethod
+        def getInt(*args, **kwargs):
+            return 77, True
+
+    monkeypatch.setattr(mw, "QInputDialog", _AcceptedDialog)
+    host._set_upload_limit_selected(None)
+    host.engine.set_torrent_upload_limit.assert_called_with("s1", 77)
+
+
+
+
+def test_incomplete_torrents_restore_without_asking(qapp):
+    """2026-12-30 (owner): no "resume your downloads?" prompt on startup —
+    torrents from the last session always come back."""
+    import tempfile
+    import types
+    from unittest.mock import MagicMock
+    from engine.state import TorrentStateManager
+
+    host = QWidget()
+    host._state_manager = TorrentStateManager(tempfile.mkdtemp())
+    host._state_manager.save_state([
+        {"info_hash": "h1", "name": "One", "save_path": "/tmp", "category": "Other",
+         "progress": 0.5, "state": "downloading", "paused": False,
+         "magnet_uri": "magnet:?xt=urn:btih:aaaa"},
+    ])
+    host.config = MagicMock()
+    host.config.torrents.restore_completed = True
+    host.engine = MagicMock()
+    host.engine.add_magnet.return_value = "h1"
+    host._append_agent = MagicMock()
+    host._refresh = MagicMock()
+    host._restore_torrents = types.MethodType(MainWindow._restore_torrents, host)
+    handler = types.MethodType(MainWindow._check_incomplete_torrents, host)
+    handler()
+    # Restored straight away — no dialog, and the state cleared afterwards.
+    host.engine.add_magnet.assert_called_once()
+    host._append_agent.assert_called_once()
+    host._refresh.assert_called_once()
+    assert host._state_manager.load_state() == []

@@ -321,6 +321,20 @@ class TorrentEngine:
         future = self._enqueue(lambda: self._set_sequential_download(info_hash, on))
         return self._wait(future)
 
+    def set_super_seeding(self, info_hash: str, on: bool = True) -> bool:
+        """Toggle super-seeding mode — the initial-seeder piece distribution
+        optimization (qBittorrent's "super seeding mode")."""
+        future = self._enqueue(lambda: self._set_super_seeding(info_hash, on))
+        return self._wait(future)
+
+    def set_torrent_upload_limit(self, info_hash: str, upload_kb: int = 0) -> bool:
+        """Per-torrent upload limit in KB/s (0 = unlimited).
+
+        libtorrent keeps the limit in the torrent's resume data, so it
+        survives restarts with the app's existing resume export."""
+        future = self._enqueue(lambda: self._set_torrent_upload_limit(info_hash, upload_kb))
+        return self._wait(future)
+
     def get_file_prefix(self, info_hash: str, file_index: int) -> Tuple[int, int]:
         """(verified contiguous prefix bytes, file size) for one file.
 
@@ -631,6 +645,22 @@ class TorrentEngine:
             record.handle.unset_flags(lt.torrent_flags.sequential_download)
         return True
 
+    def _set_super_seeding(self, info_hash: str, on: bool) -> bool:
+        record = self._get_record(info_hash)
+        if on:
+            record.handle.set_flags(lt.torrent_flags.super_seeding)
+        else:
+            record.handle.unset_flags(lt.torrent_flags.super_seeding)
+        return True
+
+    def _set_torrent_upload_limit(self, info_hash: str, upload_kb: int) -> bool:
+        record = self._get_record(info_hash)
+        # Clamp both ends: 0 = unlimited, and an absurd value (a model-
+        # supplied integer) must not overflow libtorrent's byte counter.
+        kb = max(0, min(int(upload_kb), 10_000_000))
+        record.handle.set_upload_limit(kb * 1024)
+        return True
+
     def _file_prefix(self, info_hash: str, file_index: int) -> Tuple[int, int]:
         record = self._get_record(info_hash)
         ti = record.handle.torrent_file()
@@ -821,6 +851,9 @@ class TorrentEngine:
         all_time_download = getattr(status, "all_time_download", 0)
         all_time_upload = getattr(status, "all_time_upload", 0)
         ratio = round(all_time_upload / all_time_download, 4) if all_time_download > 0 else 0.0
+        # libtorrent reports -1 (never set) or the configured bytes/s; both
+        # "never set" and an explicit 0 mean unlimited for the UI.
+        upload_limit = max(0, getattr(status, "upload_limit", 0))
         return {
             "eta": eta,
             "info_hash": record.info_hash,
@@ -842,6 +875,8 @@ class TorrentEngine:
             "paused": bool(status.flags & lt.torrent_flags.paused)
             and not bool(status.flags & lt.torrent_flags.auto_managed),
             "auto_managed": bool(status.flags & lt.torrent_flags.auto_managed),
+            "super_seeding": bool(status.flags & lt.torrent_flags.super_seeding),
+            "upload_limit": upload_limit,
             "queue_position": queue_position,
             "is_queued": is_queued,
             "ratio": ratio,
