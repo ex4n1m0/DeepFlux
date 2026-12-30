@@ -3,7 +3,7 @@
   "asset": "Jackett.Installer.Windows.exe",
   "size": 44389562,
   "sha256": "a071d4793c30f999bda17615750b25455263843b6d1f7dde17fd24721a02eb31",
-  "downloaded": "2026-12-30",
+  "downloaded": "2026-12-31",
   "linux": {
     "version": "v0.25.360",
     "asset": "Jackett.Binaries.LinuxAMDx64.tar.gz",

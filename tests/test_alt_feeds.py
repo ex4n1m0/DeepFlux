@@ -237,11 +237,13 @@ def test_the_player_backends_set_the_whole_header_set_every_time():
     vlc.play("http://x/2.ts", headers={"Cookie": "c=1"})
     vlc.play("http://x/3.ts")
     # The User-Agent is an instance option in VLC: it is set every time, the
-    # default when a stream names none; the Referer is per media.
+    # default when a stream names none; the Referer is per media, and the
+    # startup buffer always rides along as network-caching (ms).
     assert [c for c in calls if c[0] == "ua"] == [("ua", "UA-1"), ("ua", health.DEFAULT_USER_AGENT),
                                                  ("ua", health.DEFAULT_USER_AGENT)]
     assert [c[2].options for c in calls if c[0] == "media"] == [
-        ["http-referrer=http://r/1"], [], []]
+        ["http-referrer=http://r/1", "network-caching=15000"],
+        ["network-caching=15000"], ["network-caching=15000"]]
 
 
 def test_the_item_s_own_address_uses_its_own_source(tmp_path):

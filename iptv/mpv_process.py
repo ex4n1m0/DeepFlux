@@ -151,6 +151,7 @@ class MpvProcessBackend(PlayerBackend):
 
     name = "mpv"          # same public identity as the in-process backend
     is_out_of_process = True
+    waits_for_cache = True
 
     def __init__(self, parent_widget: Any, mpv_exe: str = "") -> None:
         super().__init__(parent_widget)
@@ -508,6 +509,20 @@ class MpvProcessBackend(PlayerBackend):
             # Raise the byte ceiling so a large cache-secs isn't byte-capped.
             self._set("demuxer-max-bytes", int(max_bytes))
 
+    def set_cache_pause_wait(self, seconds: int) -> None:
+        """Same contract as MpvBackend.set_cache_pause_wait (see there):
+        cache-pause-wait is the buffered-seconds mpv keeps while playing and
+        refills before resuming, cache-pause-initial extends the wait to
+        playback startup."""
+        self._set("cache-pause", "yes")
+        secs = max(0, int(seconds or 0))
+        if secs > 0:
+            self._set("cache-pause-initial", "yes")
+            self._set("cache-pause-wait", float(secs))
+        else:
+            self._set("cache-pause-initial", "no")
+            self._set("cache-pause-wait", 1.0)
+
     def set_aspect(self, mode: str) -> None:
         self._set("video-aspect-override", mode if mode and mode != "auto" else "no")
 
@@ -601,9 +616,13 @@ class MpvProcessBackend(PlayerBackend):
             idle = self._get("core-idle")
             tpos = self._get("time-pos")
             pct = int(pct) if pct is not None else -1
-            pfc_bool = str(pfc).lower() == "yes" if pfc is not None else False
+            # mpv's JSON IPC returns flag properties as booleans; accept the
+            # yes/no strings an older mpv may send. An unreadable core-idle
+            # keeps the old conservative default (idle).
+            pfc_bool = pfc is True or str(pfc).lower() == "yes"
             dcd_f = float(dcd or 0.0)
-            core_idle = str(idle).lower() == "yes" if idle is not None else True
+            core_idle = (True if idle is None
+                         else idle is True or str(idle).lower() == "yes")
             tpos_f = float(tpos or 0.0)
             if tpos_f > 0.0:
                 core_idle = False

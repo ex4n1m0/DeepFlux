@@ -133,6 +133,10 @@ class PlayerBackend:
     """Abstract playback backend."""
 
     name = "base"
+    # True when the backend relies on the tab to hold playback paused until
+    # the startup buffer is full (poll demuxer-cache-duration, then resume).
+    # VLC buffers natively via network-caching and must stay False.
+    waits_for_cache = False
 
     def __init__(self, parent_widget: Any) -> None:
         self.parent = parent_widget
@@ -179,6 +183,11 @@ class PlayerBackend:
         raise NotImplementedError
     def set_cache(self, seconds: int, max_bytes: Optional[int] = None) -> None:
         raise NotImplementedError
+    def set_cache_pause_wait(self, seconds: int) -> None:
+        """Configure startup/underrun buffering: wait until this many seconds
+        are buffered before playback starts, and keep at least this much
+        buffered while playing. ``0`` restores the backend default."""
+        pass
     def set_live_pause_buffer(self, seconds: int) -> None:
         """Configure a bounded in-memory live pause/rewind buffer if supported.
 
@@ -268,6 +277,7 @@ class MpvBackend(PlayerBackend):
     """libmpv via python-mpv, embedded into a Qt widget via ``wid``."""
 
     name = "mpv"
+    waits_for_cache = True
 
     def __init__(self, parent_widget: Any) -> None:
         super().__init__(parent_widget)
@@ -488,6 +498,30 @@ class MpvBackend(PlayerBackend):
                 self._mpv["cache"] = "yes"
                 if max_bytes:
                     self._mpv["demuxer-max-bytes"] = int(max_bytes)
+            except Exception:
+                pass
+
+    def set_cache_pause_wait(self, seconds: int) -> None:
+        """mpv's operative buffering target (see the interface docstring).
+
+        ``cache-pause-wait`` is the amount mpv keeps buffered while playing
+        AND the fill it waits for before resuming from a stall; with
+        ``cache-pause-initial=yes`` the same wait applies before playback
+        starts at all, so a stream begins with its buffer already full.
+        ``cache-secs`` alone never does this — it only sizes the prefetch
+        ceiling, and without these options mpv starts playback immediately
+        and resumes from stalls after a single default second (measured on
+        libmpv v0.41.0: a 25s cache-secs kept only ~1.7s buffered)."""
+        if self._mpv is not None:
+            try:
+                secs = max(0, int(seconds or 0))
+                self._mpv["cache-pause"] = "yes"
+                if secs > 0:
+                    self._mpv["cache-pause-initial"] = "yes"
+                    self._mpv["cache-pause-wait"] = float(secs)
+                else:
+                    self._mpv["cache-pause-initial"] = "no"
+                    self._mpv["cache-pause-wait"] = 1.0
             except Exception:
                 pass
 
@@ -721,16 +755,19 @@ class MpvBackend(PlayerBackend):
 
         try:
             pct = _read("cache-buffering-state", None)
-            pfc = _read("paused-for-cache", "no")
+            pfc_raw = _read("paused-for-cache", "no")
             dcd = _read("demuxer-cache-duration", 0.0)
             idle = _read("core-idle", "yes")
             tpos = _read("time-pos", None)
 
             out: Dict[str, Any] = {
                 "percent": int(pct) if pct is not None else -1,
-                "paused_for_cache": str(pfc).lower() == "yes",
+                # python-mpv maps mpv flag properties to bool; accept the
+                # yes/no strings an older binding may return.
+                "paused_for_cache": pfc_raw is True
+                or str(pfc_raw).lower() == "yes",
                 "demuxer_cache_duration": float(dcd or 0.0),
-                "core_idle": str(idle).lower() == "yes",
+                "core_idle": idle is True or str(idle).lower() == "yes",
                 "time_pos": float(tpos or 0.0),
             }
             tpos_f = float(out["time_pos"])
@@ -773,6 +810,12 @@ class LibVLCBackend(PlayerBackend):
         self._instance: Any = None
         self._player: Any = None
         self._media: Any = None
+        # libVLC's buffering knob is per-media ``network-caching`` (ms); it is
+        # an instance/stream option, not a live player property, so the
+        # configured seconds are stored here and stamped onto every new media
+        # in play() (which is also where "start only once buffered" comes
+        # from). set_cache is called before play() by the tab.
+        self._network_caching_ms = 15 * 1000
 
     def create(self) -> bool:
         ensure_mpv_dll_on_path()  # also wires the bundled-.so lookup on Linux
@@ -825,6 +868,10 @@ class LibVLCBackend(PlayerBackend):
             ref = (headers or {}).get("Referer", "")
             if ref:
                 self._media.add_option(f"http-referrer={ref}")
+            # Network streams buffer for this long before playback starts
+            # (libVLC resumes from underruns at the same level). Local files
+            # ignore the option.
+            self._media.add_option(f"network-caching={self._network_caching_ms}")
             self._player.set_media(self._media)
             self._player.play()
             if self.on_state:
@@ -872,8 +919,8 @@ class LibVLCBackend(PlayerBackend):
         if self._player is not None:
             self._player.audio_set_mute(bool(muted))
 
-    # hwdec/cache/aspect/deinterlace/overscan are best-effort no-ops on the
-    # VLC backend.
+    # hwdec/aspect/deinterlace/overscan are best-effort no-ops on the
+    # VLC backend (cache is handled above via per-media network-caching).
 
     @staticmethod
     def _vlc_tracks(desc: Any) -> List[dict]:
@@ -969,7 +1016,14 @@ class LibVLCBackend(PlayerBackend):
         pass
 
     def set_cache(self, seconds: int, max_bytes: Optional[int] = None) -> None:
-        pass
+        # VLC caps network-caching at 60000 ms; config allows up to 120 s.
+        self._network_caching_ms = min(
+            60_000, max(0, int(seconds or 0)) * 1000)
+
+    def set_cache_pause_wait(self, seconds: int) -> None:
+        # libVLC's network-caching IS the wait-before-start + stall-refill
+        # level — the same knob the mpv backend splits into two.
+        self.set_cache(seconds)
 
     def set_aspect(self, mode: str) -> None:
         pass

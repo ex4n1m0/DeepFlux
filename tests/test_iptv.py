@@ -4454,8 +4454,11 @@ def test_vlc_play_forwards_referer_as_media_option():
 
     backend._instance.media_new.assert_called_once_with(
         "https://cdn.example/uuid/playlist.m3u8")
-    backend._media.add_option.assert_called_once_with(
+    assert backend._media.add_option.call_count == 2
+    backend._media.add_option.assert_any_call(
         "http-referrer=https://source.example/page")
+    # The buffer setting always rides along as VLC's network-caching (ms).
+    backend._media.add_option.assert_any_call("network-caching=15000")
     backend._instance.set_user_agent.assert_called_once_with(
         "DeepFlux-IPTV", "DeepFlux-Test")
     backend._player.set_media.assert_called_once_with(backend._media)
@@ -4463,7 +4466,7 @@ def test_vlc_play_forwards_referer_as_media_option():
     assert states == ["playing"]
 
 
-def test_vlc_play_without_headers_sets_no_options():
+def test_vlc_play_without_headers_stamps_only_network_caching():
     from unittest.mock import MagicMock
     from iptv.player import LibVLCBackend
 
@@ -4473,12 +4476,33 @@ def test_vlc_play_without_headers_sets_no_options():
     backend._media = None
 
     backend.play("https://cdn.example/file.mp4")
-    backend._media.add_option.assert_not_called()
+    # No headers, but the buffer always rides along as network-caching (ms).
+    backend._media.add_option.assert_called_once_with("network-caching=15000")
     # No custom User-Agent — but one set for an earlier stream must not stay
     # either: the default is set every time (the option is the instance's).
     from iptv import health
     backend._instance.set_user_agent.assert_called_once_with(
         "DeepFlux-IPTV", health.DEFAULT_USER_AGENT)
+
+
+def test_vlc_set_cache_stamps_network_caching_on_next_play():
+    """The VLC fallback applies the buffer setting as per-media
+    network-caching (ms), clamped to libVLC's 60000 ms ceiling."""
+    from unittest.mock import MagicMock
+    from iptv.player import LibVLCBackend
+
+    backend = LibVLCBackend(None)
+    backend._player = MagicMock()
+    backend._instance = MagicMock()
+    backend._media = None
+
+    backend.set_cache(25)
+    backend.play("https://cdn.example/file.mp4")
+    backend._media.add_option.assert_called_once_with("network-caching=25000")
+
+    backend.set_cache_pause_wait(120)  # same knob on VLC, beyond the 60s cap
+    backend.play("https://cdn.example/file.mp4")
+    backend._media.add_option.assert_called_with("network-caching=60000")
 
 
 def test_probe_duration_missing_file():
@@ -5191,6 +5215,7 @@ def test_retry_closes_previous_connection_before_reopening():
                           DeeptorrentConfig())
     player._current_item = MagicMock(url="http://example.com/stream.m3u8")
     backend = MagicMock()
+    backend.waits_for_cache = False   # the hold has its own tests; pin the retry order
     player._backend = backend
     player._media_backend = backend
 
@@ -5567,6 +5592,308 @@ def test_mpv_applies_bounded_live_pause_buffer_options():
     assert values["demuxer-max-bytes"] == 300 * 1024 * 1024
 
 
+def test_mpv_set_cache_pause_wait_sets_mpv_options():
+    """The user's buffer seconds must become mpv's cache-pause-wait (the
+    amount kept buffered while playing and refilled before resuming) AND
+    cache-pause-initial (the same wait before playback starts). cache-secs
+    alone never achieves this: libmpv v0.41 starts playback immediately and
+    resumes from stalls after its default 1s wait (measured)."""
+    from iptv.player import MpvBackend
+
+    values = {}
+
+    class FakeMpv:
+        def __setitem__(self, key, value):
+            values[key] = value
+
+    backend = MpvBackend(None)
+    backend._mpv = FakeMpv()
+    backend.set_cache_pause_wait(25)
+    assert values["cache-pause"] == "yes"
+    assert values["cache-pause-initial"] == "yes"
+    assert values["cache-pause-wait"] == 25.0
+
+    values.clear()
+    backend.set_cache_pause_wait(0)  # disabled -> mpv defaults
+    assert values["cache-pause-initial"] == "no"
+    assert values["cache-pause-wait"] == 1.0
+
+
+def test_process_backend_set_cache_pause_wait():
+    """The out-of-process (SVP) mpv backend mirrors the in-process one."""
+    from iptv.mpv_process import MpvProcessBackend
+
+    backend = MpvProcessBackend(None)
+    sent = []
+    backend._set = lambda prop, value: sent.append((prop, value))
+    backend.set_cache_pause_wait(25)
+    assert sent == [("cache-pause", "yes"),
+                    ("cache-pause-initial", "yes"),
+                    ("cache-pause-wait", 25.0)]
+    sent.clear()
+    backend.set_cache_pause_wait(0)
+    assert sent == [("cache-pause", "yes"),
+                    ("cache-pause-initial", "no"),
+                    ("cache-pause-wait", 1.0)]
+
+
+def test_play_holds_network_streams_paused_until_buffer_full(tmp_path):
+    """The buffer must really accumulate before the first frame: network
+    playback on an mpv backend starts paused and _update_loading releases it
+    once demuxer-cache-duration reaches the configured seconds. Local files
+    and the VLC fallback (native network-caching) skip the hold."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from config import DeeptorrentConfig
+    from gui.iptv_tab import PlayerWidget
+
+    QApplication.instance() or QApplication([])
+    cfg = DeeptorrentConfig()
+    cfg.iptv.cache_seconds = 25
+    cfg.iptv.svp_enabled = False
+    mgr, pl = _manager_with_playlist(tmp_path)
+    player = PlayerWidget(mgr, cfg)
+    backend = mock.MagicMock()
+    backend.waits_for_cache = True
+    player._media_backend = backend
+    player._backend = backend
+    player._ensure_backend = lambda *a, **k: True
+
+    # Network stream on an mpv backend: paused + armed for the buffer.
+    player.play(pl.channels[0])
+    backend.pause.assert_called_once()
+    assert player._buffer_wait_target == 25.0
+
+    # The poll releases playback exactly when the buffer is full.
+    backend.buffer_status.return_value = {
+        "state": "buffering", "percent": 99, "paused_for_cache": True,
+        "demuxer_cache_duration": 25.0, "core_idle": False, "time_pos": 0.0}
+    player._update_loading()
+    backend.resume.assert_called_once()
+    assert player._buffer_wait_target is None
+
+    # A file SHORTER than the buffer target never reaches it: EOF with a full
+    # cache (percent 100) must release the hold too, or short clips never play.
+    backend.reset_mock()
+    player._buffer_wait_target = 25.0
+    backend.buffer_status.return_value = {
+        "state": "buffering", "percent": 100, "paused_for_cache": False,
+        "demuxer_cache_duration": 10.0, "core_idle": False, "time_pos": 0.0}
+    player._update_loading()
+    backend.resume.assert_called_once()
+    assert player._buffer_wait_target is None
+
+    # Still filling: the hold stays armed.
+    backend.reset_mock()
+    player._buffer_wait_target = 25.0
+    backend.buffer_status.return_value = {
+        "state": "buffering", "percent": 40, "paused_for_cache": True,
+        "demuxer_cache_duration": 10.0, "core_idle": False, "time_pos": 0.0}
+    player._update_loading()
+    backend.resume.assert_not_called()
+    assert player._buffer_wait_target == 25.0
+
+    # A local file skips the hold entirely.
+    backend.reset_mock()
+    movie = Movie(id="s1::local", name="Local",
+                  url=str(tmp_path / "clip.mp4"))
+    (tmp_path / "clip.mp4").write_bytes(b"x" * 64)
+    player.play(movie)
+    backend.pause.assert_not_called()
+    assert player._buffer_wait_target is None
+
+    # A backend that buffers natively (VLC) is never paused by the tab.
+    backend.reset_mock()
+    backend.waits_for_cache = False
+    player.play(pl.channels[0])
+    backend.pause.assert_not_called()
+    assert player._buffer_wait_target is None
+    player.shutdown()
+    mgr.shutdown()
+
+
+def test_retry_rearms_the_startup_buffer_hold(tmp_path):
+    """Review finding (2026-12-31): every attempt goes through _start_playback,
+    and mpv's pause state survives loadfile — a watchdog retry after the
+    stopped handler cleared the hold must re-arm it, or the retried stream
+    loads paused with nothing to release it."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from config import DeeptorrentConfig
+    from gui.iptv_tab import PlayerWidget
+
+    QApplication.instance() or QApplication([])
+    cfg = DeeptorrentConfig()
+    cfg.iptv.cache_seconds = 25
+    cfg.iptv.svp_enabled = False
+    mgr, pl = _manager_with_playlist(tmp_path)
+    player = PlayerWidget(mgr, cfg)
+    backend = mock.MagicMock()
+    backend.waits_for_cache = True
+    player._media_backend = backend
+    player._backend = backend
+    player._ensure_backend = lambda *a, **k: True
+
+    player.play(pl.channels[0])          # arms the hold
+    assert player._buffer_wait_target == 25.0
+    token = (player._playback_generation, player._attempt_id)
+    player._retry_scheduled_for = token
+    backend.reset_mock()
+
+    player._run_scheduled_retry(*token)
+    backend.play.assert_called_once()    # the attempt replayed
+    backend.pause.assert_called_once()   # and the hold re-armed
+    assert player._buffer_wait_target == 25.0
+    player.shutdown()
+    mgr.shutdown()
+
+
+def test_feed_switch_skips_the_hold_and_resumes_a_paused_backend(tmp_path):
+    """An alternate feed replaces the address mid-playback: it must not arm
+    the startup hold again, and if the hold left the backend paused (a feed
+    switch from an error during the hold), playback must actually start."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import types
+    from PySide6.QtWidgets import QApplication
+    from config import DeeptorrentConfig
+    from gui.iptv_tab import PlayerWidget
+
+    QApplication.instance() or QApplication([])
+    cfg = DeeptorrentConfig()
+    cfg.iptv.cache_seconds = 25
+    cfg.iptv.svp_enabled = False
+    mgr, pl = _manager_with_playlist(tmp_path)
+    player = PlayerWidget(mgr, cfg)
+    backend = mock.MagicMock()
+    backend.waits_for_cache = True
+    backend.is_playing = False          # the hold left it paused
+    player._media_backend = backend
+    player._backend = backend
+    player._ensure_backend = lambda *a, **k: True
+
+    player.play(pl.channels[0])         # hold armed on the item's own address
+    assert player._buffer_wait_target == 25.0
+    player._feeds = [types.SimpleNamespace(
+        url="http://other/feed.ts", headers={}, label="B", why="refused")]
+    player._feeds_tried = set()
+    player._feed = None
+    backend.reset_mock()
+
+    assert player._switch_feed() is True
+    assert player._buffer_wait_target is None
+    backend.pause.assert_not_called()   # no hold on an alternate feed
+    backend.resume.assert_called_once() # the paused backend is released
+    player.shutdown()
+    mgr.shutdown()
+
+
+def test_user_resume_during_hold_disarms_it(tmp_path):
+    """A deliberate resume during the startup hold wins: the hold disarms so
+    the poll's release can't cancel a user pause taken later."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from config import DeeptorrentConfig
+    from gui.iptv_tab import PlayerWidget
+
+    QApplication.instance() or QApplication([])
+    cfg = DeeptorrentConfig()
+    cfg.iptv.cache_seconds = 25
+    cfg.iptv.svp_enabled = False
+    mgr, pl = _manager_with_playlist(tmp_path)
+    player = PlayerWidget(mgr, cfg)
+    backend = mock.MagicMock()
+    backend.waits_for_cache = True
+    player._media_backend = backend
+    player._backend = backend
+    player._ensure_backend = lambda *a, **k: True
+
+    player.play(pl.channels[0])
+    assert player._buffer_wait_target == 25.0
+    backend.is_playing = False
+    player._toggle_pause()
+    backend.resume.assert_called_once()
+    assert player._buffer_wait_target is None
+    player.shutdown()
+    mgr.shutdown()
+
+
+def test_hold_releases_after_timeout_on_trickling_stream(tmp_path):
+    """A stream that delivers but never fills the buffer would hold forever
+    (the watchdog's no-progress retry can't see it — demuxer-cache-duration
+    is > 0). The hold gives up after twice the target (30 s floor)."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import time
+    from PySide6.QtWidgets import QApplication
+    from config import DeeptorrentConfig
+    from gui.iptv_tab import PlayerWidget
+
+    QApplication.instance() or QApplication([])
+    cfg = DeeptorrentConfig()
+    cfg.iptv.cache_seconds = 25
+    cfg.iptv.svp_enabled = False
+    mgr, pl = _manager_with_playlist(tmp_path)
+    player = PlayerWidget(mgr, cfg)
+    backend = mock.MagicMock()
+    backend.waits_for_cache = True
+    player._media_backend = backend
+    player._backend = backend
+    player._ensure_backend = lambda *a, **k: True
+
+    player.play(pl.channels[0])
+    assert player._buffer_wait_target == 25.0
+    backend.buffer_status.return_value = {
+        "state": "buffering", "percent": 40, "paused_for_cache": True,
+        "demuxer_cache_duration": 10.0, "core_idle": False, "time_pos": 0.0}
+    # Well before the timeout: still held.
+    player._loading_started = time.monotonic() - 10
+    player._update_loading()
+    backend.resume.assert_not_called()
+    assert player._buffer_wait_target == 25.0
+    # Past twice the target: released with what there is.
+    player._loading_started = time.monotonic() - 55
+    player._update_loading()
+    backend.resume.assert_called_once()
+    assert player._buffer_wait_target is None
+    player.shutdown()
+    mgr.shutdown()
+
+
+def test_buffer_status_reads_flag_properties_as_bools():
+    """python-mpv maps mpv flag properties to bool; the status readers must
+    accept that (a str().lower() == "yes" compare reads False forever)."""
+    from iptv.mpv_process import MpvProcessBackend
+    from iptv.player import MpvBackend
+
+    class FakeMpv:
+        cache_buffering_state = 60
+        paused_for_cache = True
+        demuxer_cache_duration = 4.0
+        core_idle = True
+        time_pos = 0.0
+
+    backend = MpvBackend(None)
+    backend._mpv = FakeMpv()
+    st = backend.buffer_status()
+    assert st["paused_for_cache"] is True
+    assert st["core_idle"] is True
+    assert st["state"] == "buffering"
+
+    proc = MpvProcessBackend(None)
+    proc._pipe = "x"  # connected -> buffer_status reads over IPC
+    calls = {"cache-buffering-state": 50, "paused-for-cache": True,
+             "demuxer-cache-duration": 3.0, "core-idle": False,
+             "time-pos": 0.0}
+    proc._get = lambda name, default=None: calls[name]
+    st = proc.buffer_status()
+    assert st["paused_for_cache"] is True
+    assert st["core_idle"] is False
+    # yes/no strings from an older mpv stay accepted
+    calls.update({"paused-for-cache": "yes", "core-idle": "no"})
+    st = proc.buffer_status()
+    assert st["paused_for_cache"] is True
+    assert st["core_idle"] is False
+
+
 def test_mpv_time_pos_observer_never_reenters_libmpv_natively(monkeypatch):
     """Regression (2026-11-09 review, H4): the time-pos observer read
     self._mpv.duration — a native mpv_get_property — inside the observer, on
@@ -5642,6 +5969,9 @@ def test_player_applies_pause_buffer_only_to_live_playback(tmp_path):
     player._ensure_backend = lambda *a, **k: True
     player.play(pl.channels[0])
     backend.set_live_pause_buffer.assert_called_with(180)
+    # Every play re-applies the buffer as the wait-before-start / stall-refill
+    # level (live or not, and after the live-pause call which raises cache-secs).
+    backend.set_cache_pause_wait.assert_called_with(cfg.iptv.cache_seconds)
 
     movie = Movie(id="s1::movie", name="Film", url="http://host/film.mkv")
     player.play(movie)
@@ -12978,6 +13308,8 @@ def _player_with_two_feeds(tmp_path, auto=True):
     cfg.iptv.auto_try_next_source = auto
     player = PlayerWidget(mgr, cfg)
     backend = mock.MagicMock()
+    backend.waits_for_cache = False   # the hold has its own tests; pin the switch order
+    backend.is_playing = True         # a mid-playback switch plays, not resumes
     player._backend = backend
     player._media_backend = backend
     return player, mgr, backend

@@ -804,6 +804,69 @@
     file must be normalized (no "./" prefixes) to match vm_sync's live
     parser — an unnormalized `find . -exec sha256sum` capture fails every
     lookup with "recorded None".
+- WINDOWS RELEASE 10.3 (2026-12-31; owner, after a one-session buffer
+  study: "it seems the iptv buffer is not working very well" → the fix →
+  "ok bump the version and release"): the STARTUP BUFFER fix — the rules
+  are the new "STARTUP BUFFER" bullet under Conventions. THE STORY: the
+  setting sized mpv's prefetch CEILING (`cache-secs`) but never the
+  operative buffering target (`cache-pause-wait`, default 1 s) — measured
+  on the bundled libmpv v0.41.0 with a throttled local server: playback
+  began at ~0.7 s with 0.0 s buffered and kept only ~1.7 s ahead, the
+  stutter the owner saw. After the fix the real MpvBackend measured first
+  frame at 25.5 s with exactly 25.0 s buffered, then stall-free. The
+  review also found: the hold must RE-ARM on every retried attempt
+  (mpv's pause survives loadfile — _start_playback re-arms), feed
+  switches must resume a hold-paused backend, `paused-for-cache`/
+  `core-idle` arrive as BOOLS through python-mpv (the in-process
+  buffer_status and the SVP process backend both misread them before),
+  and the VLC fallback's set_cache was a silent no-op.
+  * GATE: the thirteen chunks under a redirected home — 2,171 passed /
+    2 skipped / 0 failed (the first gate run caught 2 failures: old
+    MagicMock sequence pins the new pause()/getattr calls broke — the
+    fixed tests pin the new order and set `waits_for_cache`/`is_playing`
+    attributes; only test_iptv.py changed, re-ran its chunk 597/597).
+  * TEETH: all 18 mutants_iptv7_*.py lists on the final code, ALL MUTANTS
+    KILLED, sources restored (includes the player.py and tab lists whose
+    files this release changed).
+  * BUILD: the 10.2 toolchain (PyInstaller 6.22.3, hooks 2026.10). The
+    bundle is 10.2's third-party set exactly: the same 5,320 files
+    (tree_102.txt vs tree_103.txt), only DeepFlux.exe resized
+    (27,181,178 → 27,195,902). Jackett pin v0.25.360 → v0.25.360 (only
+    its dates moved); FlareSolverr v3.5.2 unchanged.
+  * PACKAGED CHECKS (6, scratch profile): --help; --cli with stdin
+    closed; --ytdlp-selfcheck (ok, 2026.12.06, 1,754 extractors — the
+    verdict read from its side file, the windowed exe prints no console
+    output; side file removed again); the mini window "DeepFlux Mini
+    10.3"; the full app "DeepFlux 10.3 - AI Deep Search"; no process
+    left.
+  * ISCC: `DeepFlux10.3Setup.exe` 524,697,276 bytes, sha256
+    `6054d9b6a0b239a604b3f82cc0a76c38e8898690ce7360ed470a4341caf8ab8b`
+    (page line "524.7 MB").
+  * SITE — the four steps of the "Website deploy" paragraph. Scripts:
+    `_gate99/release_103.py` (dry run first; every number computed),
+    `_gate99/vm_sync_site_103.py` (FILES = index, details, zh/index,
+    latest.json; the VM was hash-for-hash in the repo's pre-release
+    state), `_gate99/verify_release_103.py` — 44 of 44 live checks green
+    (apex pinned, feed served + parsed, 302 → 302 → edge 200/206, the
+    whole installer downloaded back byte-for-byte, both other feeds and
+    the APK untouched, all three pages byte-identical to the repo's).
+    Two of the checks' downloads are in the public counter. The edge
+    deploy (vercel --prod --yes --scope timedivision) again did NOT move
+    the apex (read back: resolves to the VM, Server: Caddy).
+  * Rollback: the 10.2 installer (hash verified against its feed — its
+    backup was MISSING when this release started and was made first) is
+    in `%USERPROFILE%\Documents\DeepFlux-backup\`; the pages and feed
+    that were live are on the VM in `/root/df-site-backup-2026-12-31/`
+    and in git.
+  * LESSONS of the release (do not re-derive): the reviewer's blocker was
+    real — arming the hold in _play_item alone left watchdog-retried
+    streams loaded paused with nothing to release them; arm in
+    _start_playback (the single funnel for every attempt) and resume a
+    hold-paused backend on feed switches. Sequence-pinning tests with
+    bare MagicMocks need the new capability attributes set explicitly.
+    The windowed frozen exe's console checks show no stdout — read the
+    ytdlp selfcheck verdict from its side file. Inno 6.7.3 compiled the
+    524.7 MB installer in ~267 s with no complaints.
 - WINDOWS RELEASE 10.1 (2026-12-28; owner: "bump the version and run
   locally for me to test", then after the test "ok this can be deployed,
   look into the other session DeepMulti to clarify where to deploy to"):
@@ -1148,6 +1211,38 @@
 
 ## Conventions
 
+- STARTUP BUFFER (2026-12-31; owner report: "added 25 seconds and still the
+  video stops every 1 or 2 seconds for half a second"): `iptv.cache_seconds`
+  (Play → Settings → "Startup buffer", default 15, range 1–120) is BOTH the
+  seconds buffered before playback starts AND the level kept buffered while
+  playing. mpv semantics (measured on the bundled libmpv v0.41.0 against a
+  throttled local server — do not re-derive): `cache-secs` alone only sizes
+  the prefetch CEILING — with cache-secs=25 mpv started playback at ~0.7s
+  with 0.0s buffered and kept only ~1.7s ahead, because the operative
+  target is `cache-pause-wait` (default 1) and `cache-pause-initial` is
+  default OFF (mpv source: player/playloop.c handle_update_cache pauses
+  while buffered < cache-pause-wait). The fix, in
+  `set_cache_pause_wait` (both mpv backends; `waits_for_cache=True`):
+  cache-pause=yes, cache-pause-initial=yes, cache-pause-wait=<seconds>.
+  AND because cache-pause-initial races the first frame with a real video
+  output (measured: playback began ~0.7s in, underran once, then refilled),
+  `PlayerWidget._play_item` holds network http(s) playback PAUSED
+  (`_buffer_wait_target`) until `_update_loading` sees
+  demuxer-cache-duration >= target, then resumes — verified on the real
+  MpvBackend: first frame at 25.5s with exactly 25.0s buffered, then
+  stall-free. The VLC fallback buffers natively: `set_cache` stamps the
+  seconds as the per-media `:network-caching=<ms>` option (clamped to
+  VLC's 60000 ms; it was previously a NO-OP — the setting did nothing on
+  VLC). Also fixed on the way: MpvBackend.buffer_status compared
+  `str(pfc).lower() == "yes"` but python-mpv returns flag properties as
+  BOOL — paused-for-cache read False always (the out-of-process backend
+  already accepted both). Multiview tiles keep their own small
+  TILE_CACHE_SECS=2 and no hold (a matrix must fill fast). Tests:
+  tests/test_iptv.py (test_mpv_set_cache_pause_wait_sets_mpv_options,
+  test_process_backend_set_cache_pause_wait,
+  test_play_holds_network_streams_paused_until_buffer_full,
+  test_vlc_set_cache_stamps_network_caching_on_next_play) and the updated
+  VLC option pins in tests/test_alt_feeds.py.
 - IPTV UPGRADE, SEVEN PHASES (2026-12-27; owner: "ok great, do all 7" on a
   plan inspired by dreed47/iptv-manager — a reference for ideas only; the
   ffmpeg restream engine, OpenVPN, MQTT and Docker were NOT ported). Built

@@ -729,6 +729,10 @@ class IPTVPlaybackDialog(_SettingsPage):
         self.cache = QSpinBox()
         self.cache.setRange(1, 120)
         self.cache.setSuffix(" s")
+        self.cache.setToolTip(tr(
+            "How many seconds of the stream to buffer before playback starts,"
+            " and to keep buffered while it plays. A slow stream that stutters"
+            " every couple of seconds usually improves a lot here."))
         pl.addRow(tr('Startup buffer:'), self.cache)
 
         self.live_pause_buffer = QSpinBox()

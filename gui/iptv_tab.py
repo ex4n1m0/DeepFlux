@@ -674,6 +674,9 @@ class PlayerWidget(QWidget):
         self.buffer_badge.hide()
         self._stall_count = 0
         self._adaptive_cache_secs = 0
+        # Startup-buffer hold: while set, playback stays paused until the
+        # backend reports this many seconds buffered (see _update_loading).
+        self._buffer_wait_target: Optional[float] = None
 
         # Pure-fullscreen entry cue: with the control bar gone for good, a
         # brief overlay is the only thing telling the user how to get back.
@@ -1140,6 +1143,16 @@ class PlayerWidget(QWidget):
         self._backend.set_cache(self._config.iptv.cache_seconds)
         self._backend.set_live_pause_buffer(
             self._config.iptv.live_pause_buffer_seconds if is_live else 0)
+        # The user's buffer seconds become the wait-before-start / stall-refill
+        # level (mpv cache-pause-wait + cache-pause-initial; VLC network-caching).
+        # Without this, playback starts with an empty cache and resumes from a
+        # stall after ~1 buffered second — the stutter the buffer setting
+        # exists to prevent.
+        self._backend.set_cache_pause_wait(self._config.iptv.cache_seconds)
+        # The startup-buffer hold itself is armed in _start_playback: every
+        # attempt (first load, retries) goes through there, and mpv's pause
+        # state survives loadfile, so re-arming there is what keeps retried
+        # streams from loading paused with no hold to release them.
         self._start_playback()
         self._manager.record_recent(item)
         self.play_btn.setText(tr('⏸'))
@@ -1252,6 +1265,22 @@ class PlayerWidget(QWidget):
             src = None
         return build_playback_headers(item, src)
 
+    def _arm_buffer_hold(self, url: str) -> None:
+        """Arm the startup-buffer hold for the address about to play.
+
+        Network streams on an mpv backend start paused and stay so until
+        _update_loading sees the configured seconds buffered (mpv's own
+        cache-pause-initial races the first frame with a real video output —
+        measured). Local files fill their cache in an instant, and the VLC
+        fallback waits natively via network-caching, so both just clear the
+        hold. Called from _start_playback so retried attempts re-arm."""
+        if (getattr(self._backend, "waits_for_cache", False)
+                and url.startswith(("http://", "https://"))):
+            self._backend.pause()
+            self._buffer_wait_target = float(self._config.iptv.cache_seconds)
+        else:
+            self._buffer_wait_target = None
+
     def _start_playback(self, generation: Optional[int] = None) -> None:
         """Start one uniquely numbered backend attempt for this generation."""
         if generation is not None and generation != self._playback_generation:
@@ -1264,9 +1293,26 @@ class PlayerWidget(QWidget):
         self._error_retry_pending = False
         self._loading_started = time.monotonic()
         feed = self._feed
+        url = feed.url if feed is not None else getattr(item, "url", "")
         self._backend.play(
-            feed.url if feed is not None else getattr(item, "url", ""),
+            url,
             headers=feed.headers if feed is not None else self._playback_headers(item))
+        if feed is None:
+            # The item's own address: (re-)arm the startup hold. Every attempt
+            # (first load, loading-watchdog retries) goes through here, and
+            # mpv's pause state survives loadfile — a retry must re-arm after
+            # the stopped handler cleared the previous hold.
+            self._arm_buffer_hold(url)
+        else:
+            # An alternate feed replaces the address mid-playback: the startup
+            # hold is over. If the hold left the backend paused (a feed switch
+            # from an error during the hold), playback must actually start.
+            self._buffer_wait_target = None
+            try:
+                if self._backend is not None and not self._backend.is_playing:
+                    self._backend.resume()
+            except Exception:
+                logger.debug("feed-switch resume failed", exc_info=True)
         # Seat keyboard focus on the player so ←/→/Space/F work immediately —
         # in SVP out-of-process mode the video child window never takes Qt
         # focus, so nothing else would put it here (owner report 2026-11-17:
@@ -1298,6 +1344,9 @@ class PlayerWidget(QWidget):
             self.play_btn.setText(tr('▶'))
         else:
             self._backend.resume()
+            # A deliberate resume during the startup hold wins: disarm it so
+            # the poll's release can't cancel a user pause taken later.
+            self._buffer_wait_target = None
             self.play_btn.setText(tr('⏸'))
 
     def stop(self) -> None:
@@ -1931,6 +1980,7 @@ class PlayerWidget(QWidget):
             # emits "stopped", but _error_retry will re-show loading and
             # re-hit the server in a moment.
             if not self._error_retry_pending:
+                self._buffer_wait_target = None
                 self._checkpoint_current()
                 self._playback_active = False
                 self._stop_recording()
@@ -2352,6 +2402,24 @@ class PlayerWidget(QWidget):
         dcd = float(status.get("demuxer_cache_duration") or 0.0)
         core_idle = bool(status.get("core_idle"))
 
+        # Startup-buffer hold: the stream is loaded paused; release it the
+        # moment the configured seconds are actually buffered ahead. A file
+        # shorter than the target hits EOF with the cache full — mpv reports
+        # cache-buffering-state 100 then, so that releases the hold too. A
+        # trickling stream (data flows, but the buffer never fills) would
+        # hold forever — the watchdog's no-progress retry can't see it
+        # (demuxer-cache-duration > 0) — so the hold also gives up after
+        # twice the target (30 s floor) and lets playback start with what
+        # there is.
+        if (self._buffer_wait_target is not None and not core_idle
+                and (dcd >= self._buffer_wait_target or pct == 100
+                     or elapsed > max(30.0, self._buffer_wait_target * 2))):
+            self._buffer_wait_target = None
+            try:
+                self._backend.resume()
+            except Exception:
+                logger.debug("buffer-hold resume failed", exc_info=True)
+
         # Once we have actual playback time and the player isn't stalled for
         # cache, the stream is really playing. This is the reliable check —
         # the backend's "playing" state fires on loadfile, before the stream
@@ -2453,6 +2521,11 @@ class PlayerWidget(QWidget):
             self._media_backend.set_live_pause_buffer(
                 self._config.iptv.live_pause_buffer_seconds
                 if self._manager.is_live_item(self._current_item) else 0)
+            self._media_backend.set_cache_pause_wait(
+                self._config.iptv.cache_seconds)
+            if self._buffer_wait_target is not None:
+                # A mid-wait settings change re-arms the hold at the new value.
+                self._buffer_wait_target = float(self._config.iptv.cache_seconds)
             self._media_backend.set_hwdec(self._config.iptv.hwdec)
             self._media_backend.set_overscan(self._config.iptv.overscan_pct)
             self._media_backend.set_interpolation(self._config.iptv.interpolation)
