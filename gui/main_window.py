@@ -6877,7 +6877,7 @@ class MainWindow(QMainWindow):
             playable = t.get("progress", 0) >= 1.0 and self._is_video_file(t.get("name", ""))
             play_mark = "▶ " if playable else ""
             name = play_mark + t.get("name", "") + paused
-            state = tr(_human_state(t.get("state", "")))
+            state = tr("moving") if t.get("moving") else tr(_human_state(t.get("state", "")))
             if is_seeding_table:
                 # Seeds: ratio / uploaded / seed time are the numbers that
                 # matter (qBittorrent's seeding columns).
@@ -6909,6 +6909,10 @@ class MainWindow(QMainWindow):
             name_item = table.item(i, 0)
             name_item.setToolTip(items[0])  # full name survives manual narrowing
             name_item.setData(Qt.UserRole, t.get("info_hash"))
+            if t.get("moving"):
+                state_item = table.item(i, 1)
+                state_item.setToolTip(
+                    tr("Moving files to %s") % (t.get("save_path") or ""))
         table.setSortingEnabled(True)
         # Re-fit columns when the bucket's torrent set changes (names never
         # change afterwards; per-second value columns would jitter if fitted
@@ -7124,6 +7128,7 @@ class MainWindow(QMainWindow):
         act_custom.triggered.connect(
             lambda: self._set_upload_limit_selected(None))
         menu.addSeparator()
+        act_move = menu.addAction(tr('Change destination folder…'))
         act_open_folder = menu.addAction(tr('Open Folder'))
         act_open_file = menu.addAction(tr('Open File'))
         act_play = menu.addAction(tr('Play in Player'))
@@ -7161,6 +7166,8 @@ class MainWindow(QMainWindow):
             self._refresh()
         elif act_super_seed is not None and action == act_super_seed:
             self._set_super_seeding_selected()
+        elif action == act_move:
+            self._move_torrent_selected()
         elif action == act_open_folder:
             self._open_torrent_folder(info_hash)
         elif action == act_open_file:
@@ -7217,6 +7224,38 @@ class MainWindow(QMainWindow):
                 self.engine.set_torrent_upload_limit(h, kb)
             except Exception as exc:
                 self._append_error(f"Error setting upload limit: {exc}")
+        self._refresh()
+
+    def _move_torrent_selected(self) -> None:
+        """Move the selected torrents to a folder the user picks.
+
+        Works while a torrent is still downloading — e.g. when the current
+        disk turns out to be too slow. An existing file with the same name
+        at the destination refuses the move (files are never overwritten);
+        the torrent keeps downloading in its current folder in that case."""
+        hashes = self._get_selected_info_hashes()
+        if not hashes:
+            return
+        start = self.config.default_save_path
+        first = self._torrent_row_by_hash(hashes[0])
+        if first and first.get("save_path"):
+            start = first["save_path"]
+        folder = QFileDialog.getExistingDirectory(
+            self, tr('Choose destination folder'), start)
+        if not folder:
+            return
+        moved = 0
+        pending = 0
+        for h in hashes:
+            try:
+                result = self.engine.move_torrent(h, folder)
+                moved += 1
+                pending += bool(result.get("pending"))
+            except Exception as exc:
+                self._append_error(f"Error moving torrent: {exc}")
+        if moved:
+            self._append_event(
+                f"📁 Moving {moved} torrent(s) to {folder}" + ("…" if pending else ""))
         self._refresh()
 
     def _delete_selected_torrent_with_files(self) -> None:

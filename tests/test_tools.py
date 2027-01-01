@@ -220,6 +220,36 @@ def test_organization_rejects_destination_outside_save_path(mock_engine, tmp_pat
     mock_engine.organize_torrent.assert_not_called()
 
 
+def test_move_torrent_tool_calls_engine(mock_engine, tmp_path):
+    config = DeeptorrentConfig()
+    config.default_save_path = str(tmp_path)
+    destination = str(tmp_path / "fast-disk")
+    mock_engine.move_torrent.return_value = {
+        "success": True, "info_hash": "a" * 40, "destination": destination,
+        "pending": True,
+    }
+    tools = ToolRegistry(mock_engine, config)
+
+    result = tools.call("move_torrent", {
+        "info_hash": "a" * 40, "destination": destination,
+    })
+
+    assert result["success"] is True and result["pending"] is True
+    mock_engine.move_torrent.assert_called_once_with("a" * 40, destination)
+
+
+def test_move_torrent_tool_rejects_relative_destination(mock_engine, tmp_path):
+    config = DeeptorrentConfig()
+    config.default_save_path = str(tmp_path)
+    tools = ToolRegistry(mock_engine, config)
+
+    with pytest.raises(ToolError, match="absolute"):
+        tools.call("move_torrent", {
+            "info_hash": "a" * 40, "destination": "somewhere/relative",
+        })
+    mock_engine.move_torrent.assert_not_called()
+
+
 def test_organization_rename_schema_rejects_unknown_fields(mock_engine, tmp_path):
     config = DeeptorrentConfig()
     config.default_save_path = str(tmp_path)

@@ -335,6 +335,18 @@ class TorrentEngine:
         future = self._enqueue(lambda: self._set_torrent_upload_limit(info_hash, upload_kb))
         return self._wait(future)
 
+    def move_torrent(self, info_hash: str, destination: str) -> Dict[str, Any]:
+        """Move a torrent's files to another folder — also while it downloads.
+
+        The move is issued with fail_if_exist (a file already at the
+        destination refuses the move instead of overwriting it) and the
+        immediate conflict alert is waited for, so that case surfaces as an
+        error right away. A slow disk move completes asynchronously — the
+        torrent status reports ``moving`` until libtorrent's
+        storage_moved_alert lands."""
+        future = self._enqueue(lambda: self._move_torrent(info_hash, destination))
+        return self._wait(future)
+
     def get_file_prefix(self, info_hash: str, file_index: int) -> Tuple[int, int]:
         """(verified contiguous prefix bytes, file size) for one file.
 
@@ -661,6 +673,59 @@ class TorrentEngine:
         record.handle.set_upload_limit(kb * 1024)
         return True
 
+    def _move_torrent(self, info_hash: str, destination: str) -> Dict[str, Any]:
+        record = self._get_record(info_hash)
+        destination = str(destination or "").strip()
+        if not destination:
+            raise EngineCommandError("Destination is required")
+        destination = os.path.abspath(destination)
+        status = record.handle.status()
+        current = os.path.abspath(status.save_path) if status.save_path else ""
+        # normcase: on Windows the user may re-pick the same folder with a
+        # different drive-letter case — that is a no-op, not a move.
+        if os.path.normcase(current) == os.path.normcase(destination):
+            return {"success": True, "info_hash": info_hash,
+                    "destination": destination, "pending": False,
+                    "note": "Torrent is already in this folder"}
+        os.makedirs(destination, exist_ok=True)
+        try:
+            # fail_if_exist: never overwrite a file that already sits at the
+            # destination — the move refuses and files stay untouched.
+            record.handle.move_storage(destination, lt.move_flags_t.fail_if_exist)
+        except Exception as exc:
+            raise EngineCommandError(f"Move rejected: {exc}")
+        # A conflict is detected BEFORE anything is copied, so its alert
+        # arrives immediately; wait a short bounded window (6 x 300 ms) to
+        # surface it as an error now. A real disk move may take minutes —
+        # its success alert is left to the alert drain and the status
+        # "moving" flag. Only alerts that belong to THIS move count: the
+        # handle must match, and a success alert must name THIS destination
+        # (a leftover success alert from an earlier move of the same
+        # torrent must not satisfy the window — 2026-12-31, real-session
+        # probe). A failed alert is immediate, so any for this torrent now
+        # is this move's.
+        for _ in range(6):
+            alert = self._session.wait_for_alert(300)
+            if alert is None:
+                continue
+            for a in self._session.pop_alerts():
+                handle = getattr(a, "handle", None)
+                if handle is None or _hash_str(handle) != info_hash:
+                    continue
+                if isinstance(a, lt.storage_moved_failed_alert):
+                    fp = getattr(a, "file_path", None)
+                    name = os.path.basename(str(fp() if callable(fp) else fp or ""))
+                    detail = f" ({name})" if name else ""
+                    raise EngineCommandError(
+                        "The destination folder already contains a file with "
+                        f"the same name{detail} — the torrent was left where it is")
+                if isinstance(a, lt.storage_moved_alert) and os.path.normcase(
+                        str(getattr(a, "path", "") or "")) == os.path.normcase(destination):
+                    return {"success": True, "info_hash": info_hash,
+                            "destination": destination, "pending": False}
+        return {"success": True, "info_hash": info_hash,
+                "destination": destination, "pending": True}
+
     def _file_prefix(self, info_hash: str, file_index: int) -> Tuple[int, int]:
         record = self._get_record(info_hash)
         ti = record.handle.torrent_file()
@@ -877,6 +942,7 @@ class TorrentEngine:
             "auto_managed": bool(status.flags & lt.torrent_flags.auto_managed),
             "super_seeding": bool(status.flags & lt.torrent_flags.super_seeding),
             "upload_limit": upload_limit,
+            "moving": bool(getattr(status, "moving_storage", False)),
             "queue_position": queue_position,
             "is_queued": is_queued,
             "ratio": ratio,

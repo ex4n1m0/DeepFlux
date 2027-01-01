@@ -395,7 +395,8 @@ def _torrent_host(qapp):
                  "_active_torrent_table", "_is_video_file",
                  "_get_selected_info_hashes", "_get_selected_info_hash",
                  "_torrent_row_by_hash", "_torrent_context_menu",
-                 "_set_super_seeding_selected", "_set_upload_limit_selected"):
+                 "_set_super_seeding_selected", "_set_upload_limit_selected",
+                 "_move_torrent_selected"):
         setattr(host, name, types.MethodType(getattr(MainWindow, name), host))
     return host
 
@@ -582,6 +583,103 @@ def test_context_menu_gates_super_seeding_and_limits(qapp, monkeypatch):
     labels = [a.label for a in menu.actions if a is not None]
     assert "Super seeding mode" not in labels
     assert "Stream while downloading" in labels
+    assert "Change destination folder…" in labels
+
+
+def test_move_torrent_selected_moves_each_selected_hash(qapp, monkeypatch):
+    import gui.main_window as mw
+    from unittest.mock import MagicMock
+    from engine.torrent_engine import EngineCommandError
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QTableWidgetItem
+
+    class _FakeFileDialog:
+        def __init__(self, folder):
+            self.folder = folder
+
+        def getExistingDirectory(self, parent, title, start):
+            assert start == "E:/"  # the dialog opens at the first torrent's folder
+            return self.folder
+
+    folder = "D:/fast"
+    monkeypatch.setattr(mw, "QFileDialog", _FakeFileDialog(folder))
+
+    host = _torrent_host(qapp)
+    host.engine = MagicMock()
+    host.engine.move_torrent.side_effect = [
+        {"success": True, "pending": True},
+        EngineCommandError("already contains a file"),
+    ]
+    host.config = MagicMock()
+    host.config.default_save_path = "C:/default"
+    host._append_error = MagicMock()
+    host._append_event = MagicMock()
+    host._refresh = MagicMock()
+    rows = [_torrent_row("d1", "One", 0.5, save_path="E:/"),
+            _torrent_row("d2", "Two", 0.3)]
+    host._pending_buckets = {host.torrent_table: rows}
+    host.torrent_table.setRowCount(2)
+    for i, h in enumerate(("d1", "d2")):
+        host.torrent_table.setItem(i, 0, QTableWidgetItem("x"))
+        host.torrent_table.item(i, 0).setData(Qt.UserRole, h)
+    # selectRow() clears the previous selection — select both rows through
+    # the selection model, the way an extended multi-click does.
+    sel = host.torrent_table.selectionModel()
+    from PySide6.QtCore import QItemSelectionModel
+    for row in (0, 1):
+        sel.select(host.torrent_table.model().index(row, 0),
+                   QItemSelectionModel.SelectionFlag.Select
+                   | QItemSelectionModel.SelectionFlag.Rows)
+
+    host._move_torrent_selected()
+
+    assert host.engine.move_torrent.call_count == 2
+    host.engine.move_torrent.assert_any_call("d1", folder)
+    host.engine.move_torrent.assert_any_call("d2", folder)
+    # One refused, one moving → the event names the single success.
+    host._append_error.assert_called_once()
+    event = host._append_event.call_args[0][0]
+    assert "1 torrent" in event and folder in event and "…" in event
+    host._refresh.assert_called_once()
+
+
+def test_move_torrent_selected_cancel_picks_nothing(qapp, monkeypatch):
+    import gui.main_window as mw
+    from unittest.mock import MagicMock
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QTableWidgetItem
+
+    class _CancelledDialog:
+        @staticmethod
+        def getExistingDirectory(parent, title, start):
+            return ""
+
+    monkeypatch.setattr(mw, "QFileDialog", _CancelledDialog)
+    host = _torrent_host(qapp)
+    host.engine = MagicMock()
+    host.config = MagicMock()
+    host.config.default_save_path = "C:/default"
+    host._append_event = MagicMock()
+    host._refresh = MagicMock()
+    host._pending_buckets = {host.torrent_table: [_torrent_row("d1", "One", 0.5)]}
+    host.torrent_table.setRowCount(1)
+    host.torrent_table.setItem(0, 0, QTableWidgetItem("x"))
+    host.torrent_table.item(0, 0).setData(Qt.UserRole, "d1")
+    host.torrent_table.selectRow(0)
+
+    host._move_torrent_selected()
+
+    host.engine.move_torrent.assert_not_called()
+    host._append_event.assert_not_called()
+
+
+def test_render_torrents_shows_moving_state_and_tooltip(qapp):
+    host = _torrent_host(qapp)
+    moving = _torrent_row("d1", "Slow Disk Movie", 0.5,
+                          moving=True, save_path="D:/fast")
+    host._render_torrents([moving])
+    assert host.torrent_table.item(0, 1).text() == "moving"
+    assert "D:/fast" in host.torrent_table.item(0, 1).toolTip()
 
 
 def test_super_seeding_handler_toggles_selected(qapp):

@@ -83,7 +83,7 @@ CONFIRMATION_TOOL_NAMES = frozenset({
     "browser_click", "browser_fill", "browser_click_ref", "browser_type_ref",
     "browser_select_ref", "browser_check_ref", "browser_close_tab",
     "browser_add_bookmark", "browser_remove_bookmark", "edit_memory", "forget_memory",
-    "apply_organization_plan",
+    "apply_organization_plan", "move_torrent",
     # App setup (user decision 2026-09-12: the agent may set up anything the
     # user could type into a dialog — secrets stay write-only).
     "iptv_add_source", "iptv_update_source", "iptv_remove_source",
@@ -1126,6 +1126,22 @@ class ToolRegistry:
                     required=["info_hash", "category", "destination"],
                 ),
                 "handler": self._apply_organization_plan,
+            },
+            "move_torrent": {
+                "schema": self._tool_schema(
+                    name="move_torrent",
+                    description="Move a torrent's files to another folder — works while it is still "
+                    "downloading (e.g. when the current disk is too slow or running out of space). "
+                    "The destination is an absolute folder path. A file already at the destination "
+                    "with the same name refuses the move instead of overwriting it. Confirmation is required.",
+                    properties={
+                        "info_hash": {"type": "string", "description": "Torrent info hash (hex)."},
+                        "destination": {"type": "string", "minLength": 1,
+                                        "description": "Absolute destination folder path."},
+                    },
+                    required=["info_hash", "destination"],
+                ),
+                "handler": self._move_torrent,
             },
             "web_search": {
                 "schema": self._tool_schema(
@@ -3790,6 +3806,11 @@ class ToolRegistry:
         if category not in self.config.categories:
             raise ToolError(f"Unknown category: {category}")
         return self.engine.organize_torrent(info_hash, destination, category, file_renames or [])
+
+    def _move_torrent(self, info_hash: str, destination: str) -> Dict[str, Any]:
+        if not os.path.isabs(str(destination or "").strip()):
+            raise ToolError("Destination must be an absolute folder path")
+        return self.engine.move_torrent(info_hash, destination)
 
     # ------------------------------------------------------------------
     # General web access

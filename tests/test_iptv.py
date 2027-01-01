@@ -6533,6 +6533,17 @@ def test_epg_update_survives_gzip_bomb(monkeypatch, tmp_path):
     assert cache.epg_age("http://x/e.xmltv") is None  # nothing cached
 
 
+def test_epg_caps_allow_the_largest_real_public_guide():
+    """The caps are DoS guards, but they must not reject the guides people
+    actually subscribe to. epg.iptv.cat's merged guide measured 407 MB of
+    XML decoded (2026-12-31) and used to die on the old 256 MiB caps —
+    keep both stages above that real payload's size."""
+    from iptv.epg import _EPG_MAX_BYTES, _EPG_MAX_DECOMPRESSED
+
+    assert _EPG_MAX_BYTES >= 400 * 1024 * 1024
+    assert _EPG_MAX_DECOMPRESSED >= 400 * 1024 * 1024
+
+
 def test_xtream_request_caps_hostile_panel(monkeypatch):
     """A panel reply past the cap must raise instead of buffering."""
     import pytest as _pytest

@@ -304,6 +304,159 @@ def test_organize_torrent_requires_completion(tmp_path):
     record.handle.move_storage.assert_not_called()
 
 
+def test_move_torrent_moves_while_incomplete_with_fail_if_exist(tmp_path):
+    """Moving to another folder must NOT require completion (the organize
+    gate is for the rename+move flow) — a slow-disk download needs to move
+    out while still going, and fail_if_exist keeps existing files safe."""
+    import libtorrent as lt
+
+    engine = TorrentEngine.__new__(TorrentEngine)
+    engine._session = MagicMock()
+    engine._session.wait_for_alert.return_value = None  # no alert in the window
+    record = MagicMock()
+    record.handle.status.return_value.save_path = str(tmp_path / "old")
+    engine._get_record = MagicMock(return_value=record)
+    destination = str(tmp_path / "new")
+
+    result = engine._move_torrent("a" * 40, destination)
+
+    record.handle.move_storage.assert_called_once_with(
+        destination, lt.move_flags_t.fail_if_exist)
+    assert result["success"] is True
+    assert result["pending"] is True  # move-complete alert has not landed yet
+
+
+def _move_alert_handle(info_hash):
+    """A fake alert .handle whose info_hashes() v1 equals the given hash."""
+    handle = MagicMock()
+    handle.info_hashes.return_value.v1 = info_hash
+    return handle
+
+
+def test_move_torrent_conflict_alert_surfaces_as_error(tmp_path, monkeypatch):
+    import libtorrent as lt
+
+    class _FakeFailedAlert:
+        handle = None
+        file_path = lambda self=None: "/dest/data.bin"  # noqa: E731 (real attr is a method)
+
+    monkeypatch.setattr(lt, "storage_moved_failed_alert", _FakeFailedAlert)
+
+    engine = TorrentEngine.__new__(TorrentEngine)
+    engine._session = MagicMock()
+    engine._session.wait_for_alert.return_value = object()
+    alert = _FakeFailedAlert()
+    alert.handle = _move_alert_handle("a" * 40)
+    engine._session.pop_alerts.return_value = [alert]
+    record = MagicMock()
+    record.handle.status.return_value.save_path = str(tmp_path / "old")
+    engine._get_record = MagicMock(return_value=record)
+
+    with pytest.raises(Exception, match="already contains a file.*data.bin"):
+        engine._move_torrent("a" * 40, str(tmp_path / "taken"))
+
+
+def test_move_torrent_moved_alert_returns_done(tmp_path, monkeypatch):
+    import libtorrent as lt
+
+    class _FakeMovedAlert:
+        handle = None
+        path = ""  # the real alert carries the destination as a str
+
+    monkeypatch.setattr(lt, "storage_moved_alert", _FakeMovedAlert)
+
+    engine = TorrentEngine.__new__(TorrentEngine)
+    engine._session = MagicMock()
+    engine._session.wait_for_alert.return_value = object()
+    destination = str(tmp_path / "new")
+    alert = _FakeMovedAlert()
+    alert.handle = _move_alert_handle("a" * 40)
+    alert.path = destination
+    engine._session.pop_alerts.return_value = [alert]
+    record = MagicMock()
+    record.handle.status.return_value.save_path = str(tmp_path / "old")
+    engine._get_record = MagicMock(return_value=record)
+
+    result = engine._move_torrent("a" * 40, destination)
+    assert result["success"] is True and result["pending"] is False
+
+
+def test_move_torrent_skips_other_torrents_move_alerts(tmp_path, monkeypatch):
+    """A parallel (or earlier) move's alert for a DIFFERENT torrent must not
+    satisfy this torrent's conflict window — it would misreport a refused
+    move as done (2026-12-31, real-session probe)."""
+    import libtorrent as lt
+
+    class _FakeMovedAlert:
+        handle = None
+        path = ""
+
+    monkeypatch.setattr(lt, "storage_moved_alert", _FakeMovedAlert)
+
+    engine = TorrentEngine.__new__(TorrentEngine)
+    engine._session = MagicMock()
+    engine._session.wait_for_alert.return_value = object()
+    alert = _FakeMovedAlert()
+    alert.handle = _move_alert_handle("b" * 40)  # another torrent
+    alert.path = str(tmp_path / "new")
+    engine._session.pop_alerts.return_value = [alert]
+    record = MagicMock()
+    record.handle.status.return_value.save_path = str(tmp_path / "old")
+    engine._get_record = MagicMock(return_value=record)
+
+    result = engine._move_torrent("a" * 40, str(tmp_path / "new"))
+    assert result["pending"] is True
+
+
+def test_move_torrent_skips_same_torrents_stale_move_alert(tmp_path, monkeypatch):
+    """A leftover SUCCESS alert from an EARLIER move of the SAME torrent
+    (to a different destination) must not satisfy the new move's window —
+    it would misreport a refused move as done (2026-12-31, real-session
+    probe: move A pending, then a conflicting move B read A's alert)."""
+    import libtorrent as lt
+
+    class _FakeMovedAlert:
+        handle = None
+        path = ""
+
+    monkeypatch.setattr(lt, "storage_moved_alert", _FakeMovedAlert)
+
+    engine = TorrentEngine.__new__(TorrentEngine)
+    engine._session = MagicMock()
+    engine._session.wait_for_alert.return_value = object()
+    alert = _FakeMovedAlert()
+    alert.handle = _move_alert_handle("a" * 40)  # same torrent…
+    alert.path = str(tmp_path / "previous")      # …but an older destination
+    engine._session.pop_alerts.return_value = [alert]
+    record = MagicMock()
+    record.handle.status.return_value.save_path = str(tmp_path / "old")
+    engine._get_record = MagicMock(return_value=record)
+
+    result = engine._move_torrent("a" * 40, str(tmp_path / "new"))
+    assert result["pending"] is True
+
+
+def test_move_torrent_same_folder_is_a_noop(tmp_path):
+    engine = TorrentEngine.__new__(TorrentEngine)
+    record = MagicMock()
+    record.handle.status.return_value.save_path = str(tmp_path)
+    engine._get_record = MagicMock(return_value=record)
+
+    result = engine._move_torrent("a" * 40, str(tmp_path))
+
+    record.handle.move_storage.assert_not_called()
+    assert result["success"] is True and result["pending"] is False
+
+
+def test_move_torrent_rejects_empty_destination():
+    engine = TorrentEngine.__new__(TorrentEngine)
+    record = MagicMock()
+    engine._get_record = MagicMock(return_value=record)
+
+    with pytest.raises(Exception, match="Destination is required"):
+        engine._move_torrent("a" * 40, "   ")
+
+
 def test_v2_only_torrents_get_distinct_keys():
     """V2-only torrents carry an all-zero v1 sha1 — keying on v1 collapsed
     them all onto one hash (false 'already in the list' + colliding state

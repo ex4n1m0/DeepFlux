@@ -867,6 +867,50 @@
     The windowed frozen exe's console checks show no stdout — read the
     ytdlp selfcheck verdict from its side file. Inno 6.7.3 compiled the
     524.7 MB installer in ~267 s with no complaints.
+- WINDOWS RELEASE 10.4 (2027-01-01; owner: "bump the version and release"
+  right after the torrent move feature): the TORRENT MOVE / "Change
+  destination folder" feature (the rules are the "TORRENT MOVE" bullet under
+  Conventions) + the EPG download caps raised 256 MiB → 1 GiB (the
+  uncommitted 2026-12-31 change: epg.iptv.cat's merged guide is 407 MB
+  decoded / 52 MB gzip and died on the DoS guard; requests auto-decompresses
+  so the cap counts DECODED bytes; parse ~38 s, e2e ~43 s). The
+  include-or-not question was asked and left unanswered — shipped on best
+  judgment WITH its test, because the build ships the working tree and the
+  notes mention both changes.
+  * GATE: the thirteen chunks under a redirected home — 2,184 passed / 2
+    skipped / 0 failed (g and m reaped after their verdicts, as on pristine
+    HEAD); verify_boot BOOT OK.
+  * BUILD: the 10.3 toolchain (PyInstaller 6.22.3, hooks 2026.10, PySide
+    6.12.0). The bundle is 10.3's third-party set exactly: the same 5,320
+    files (path sets equal — `_gate99/tree_103.txt` vs `tree_104.txt`); only
+    DeepFlux.exe resized (27,195,902 → 27,199,001). Jackett pin v0.25.360 →
+    v0.25.407 (both asset digests equal GitHub's, `jackett_digest_check.py`);
+    FlareSolverr v3.5.2 unchanged.
+  * PACKAGED CHECKS (11, scratch profile): --help; --cli with stdin closed;
+    --ytdlp-selfcheck (ok, 2026.12.06, 1,754 extractors; side file removed);
+    the mini window "DeepFlux Mini 10.4"; the full app "DeepFlux 10.4 - AI
+    Deep Search"; no process left.
+  * ISCC: `DeepFlux10.4Setup.exe` 524,709,543 bytes, sha256
+    `f477c2d3fdd92b7422487a0458f4d1bee974daf11f8d17d5779378b97f19b3d1`
+    (page line "524.7 MB").
+  * SITE — the four steps of the "Website deploy" paragraph. Scripts:
+    `_gate99/release_104.py` (dry run first), `_gate99/vm_sync_site_104.py`
+    (FILES = index, details, zh/index, latest.json; the VM was hash-for-hash
+    in the repo's pre-release state), `_gate99/verify_release_104.py` — 44 of
+    44 live checks green (apex pinned, feed served + parsed, 302→302→edge
+    200/206, the whole installer downloaded back byte-for-byte, both other
+    feeds and the APK untouched, all three pages byte-identical to the
+    repo's). The checks' one `/api/download` GET is in the public counter.
+  * Rollback: the 10.3 installer (hash verified against its feed — its
+    backup was MISSING when this release started and was made first) is in
+    `%USERPROFILE%\Documents\DeepFlux-backup\`; the pages and feed that
+    were live are on the VM in `/root/df-site-backup-2027-01-01/` and in
+    git.
+  * LESSONS of the release (do not re-derive): `pytest ... | tail` buffers
+    until EOF — a "hung" 15-minute chunk was only the pipe; redirect the
+    output to a file instead. The release-notes/EPG scope question was
+    asked and unanswered — the working tree (not git) is what gets built,
+    so an uncommitted change rides along whether or not it is committed.
 - WINDOWS RELEASE 10.1 (2026-12-28; owner: "bump the version and run
   locally for me to test", then after the test "ok this can be deployed,
   look into the other session DeepMulti to clarify where to deploy to"):
@@ -1211,6 +1255,37 @@
 
 ## Conventions
 
+- TORRENT MOVE / "Change destination folder" (2026-12-31; owner report: 100%
+  downloads not moving to seeding + new adds stuck in "resume check" — root
+  cause was a SLOW HARD DRIVE, then: "add a feature that we can move
+  torrents while downloading, change the destination folder").
+  `engine/torrent_engine.py::move_torrent(info_hash, destination)` —
+  `handle.move_storage(dest, lt.move_flags_t.fail_if_exist)`, NO completion
+  gate (the `progress >= 1.0` gate stays on `organize_torrent`, the
+  rename+categorize flow). `fail_if_exist` = a same-named file at the
+  destination refuses the move, never overwrites; a ~1.8 s alert window
+  (6 × 300 ms) surfaces that as an `EngineCommandError` naming the file,
+  otherwise a slow move returns `pending: True` and the status dict carries
+  `"moving"` (`torrent_status.moving_storage`) until the alert lands.
+  GUI: right-click a torrent → "Change destination folder…" (multi-select,
+  both Downloading/Seeding tabs; the picker opens at the torrent's current
+  save_path); row state reads "moving" with a target-folder tooltip. Agent
+  tool `move_torrent` (CONFIRMATION_TOOL_NAMES, absolute path only — any
+  drive allowed, unlike apply_organization_plan's inside-default-save-path
+  rule; moving between drives is the point). Tests: tests/test_engine.py,
+  tests/test_tools.py, tests/test_v5_ui.py (incl. the stale-alert race).
+  MEASURED on libtorrent 2.1.1 (do not re-derive): `status.save_path`
+  updates at move START (before any copy); mid-download moves are seamless
+  (download continues into the new folder); `storage_moved_failed_alert`
+  fires ~0.12 s for a conflict BEFORE any copy; `storage_moved_alert.path`
+  is a str (destination), `.old_path` is a method; the failed alert's
+  `file_path` is a METHOD returning the SOURCE file and its `error` message
+  is misleading ("The operation completed successfully") — the reason is
+  in the alert message. CRITICAL: the conflict window scopes alerts by
+  handle AND destination — a leftover success alert from an earlier move
+  of the SAME torrent otherwise satisfies the next move's window and a
+  refused move reads as success (found by a real-session probe; pinned by
+  test_move_torrent_skips_same_torrents_stale_move_alert).
 - STARTUP BUFFER (2026-12-31; owner report: "added 25 seconds and still the
   video stops every 1 or 2 seconds for half a second"): `iptv.cache_seconds`
   (Play → Settings → "Startup buffer", default 15, range 1–120) is BOTH the

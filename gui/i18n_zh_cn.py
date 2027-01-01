@@ -635,6 +635,10 @@ ZH_CN: dict[str, str] = {
     "(use when you are the initial seeder)":
         "在做种新种子时更高效地分发数据块（当你是最初做种者时使用）",
     "Upload limit in KB/s (0 = unlimited):": "上传限速（KB/秒，0 = 不限制）：",
+    "Change destination folder…": "更改目标文件夹…",
+    "Choose destination folder": "选择目标文件夹",
+    "moving": "移动中",
+    "Moving files to %s": "正在将文件移动到 %s",
     "Pause": "暂停",
     "Resume": "恢复",
     "Retry": "重试",

@@ -26,9 +26,15 @@ logger = logging.getLogger(__name__)
 # Hard caps for EPG payloads (2026-11-09 review, M3): the download goes to
 # a temp file (disk) and the gzip path decompresses to RAM-adjacent disk —
 # both must be bounded against hostile EPG URLs. Legit 7-day multi-channel
-# guides reach tens of MB; 256 MiB is generous on both stages.
-_EPG_MAX_BYTES = 256 * 1024 * 1024
-_EPG_MAX_DECOMPRESSED = 256 * 1024 * 1024
+# guides reach tens of MB, but merged public guides outgrew the original
+# 256 MiB: epg.iptv.cat's merged guide measured 407 MB of XML decoded
+# (815k programmes, 13.6k channels) on 2026-12-31, and it parses in ~40 s.
+# 1 GiB covers such guides with headroom while keeping a hostile URL's
+# disk/RAM/parse-time cost bounded. NOTE: requests transparently
+# decompresses gzipped responses, so _EPG_MAX_BYTES counts DECODED bytes,
+# not wire bytes (that guide travels as ~52 MB on the wire).
+_EPG_MAX_BYTES = 1024 * 1024 * 1024
+_EPG_MAX_DECOMPRESSED = 1024 * 1024 * 1024
 
 ProgressFn = Callable[[int, Optional[int]], None]
 
